@@ -340,7 +340,21 @@ class CustomerAgent(Bot):
                 messages.append({"role": "assistant", "content": content})
                 return content
 
-            # 3. 保存 assistant 消息（包含 tool_calls）
+            # 3. 检查循环上限。不要把未执行的 tool_calls 写入会话历史：
+            # 持久化后缺少对应 tool 消息，下一轮请求会形成无效 transcript。
+            if loop_count >= self._config.max_loops - 1:
+                logger.warning(f"工具调用达到上限 {self._config.max_loops}，强制结束循环")
+                messages.append({
+                    "role": "user",
+                    "content": "[已达到最大工具调用次数，请基于已有信息给出最终回复。]",
+                })
+                try:
+                    final_response = await self._chat_with_vision_fallback(messages)
+                    return final_response.content or (response.content or "")
+                except Exception:
+                    return response.content or ""
+
+            # 4. 保存 assistant 消息（包含 tool_calls）
             assistant_msg = {
                 "role": "assistant",
                 "content": response.content or "",
@@ -367,19 +381,6 @@ class CustomerAgent(Bot):
                         ensure_ascii=False,
                     ),
                 )
-
-            # 4. 检查循环上限
-            if loop_count >= self._config.max_loops - 1:
-                logger.warning(f"工具调用达到上限 {self._config.max_loops}，强制结束循环")
-                messages.append({
-                    "role": "user",
-                    "content": "[已达到最大工具调用次数，请基于已有信息给出最终回复。]",
-                })
-                try:
-                    final_response = await self._chat_with_vision_fallback(messages)
-                    return final_response.content or assistant_msg["content"]
-                except Exception:
-                    return assistant_msg["content"]
 
             # 5. 并行执行所有工具调用
             tool_results = await self._tool_executor.execute_parallel(
