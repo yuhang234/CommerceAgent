@@ -429,6 +429,39 @@ class CompatibilityRegressionTests(unittest.TestCase):
                 safe_image_fetch.fetch_image("https://example.com/logo.png")
 
 
+
+class AgentToolLoopLimitRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unexecuted_tool_calls_are_not_persisted_at_loop_limit(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+        from Agent.CustomerAgent.custom.customer_agent import CustomerAgent
+
+        agent = object.__new__(CustomerAgent)
+        agent._config = SimpleNamespace(max_loops=1)
+        agent._session_manager = MagicMock()
+        agent._tool_executor = MagicMock()
+        agent._tool_executor.execute_parallel = AsyncMock(
+            side_effect=AssertionError("tool execution must stop at the limit")
+        )
+        tool_call = SimpleNamespace(
+            id="call-1",
+            function=SimpleNamespace(name="lookup", arguments="{}"),
+        )
+        first = SimpleNamespace(
+            has_tool_calls=True, content="lookup needed", tool_calls=[tool_call]
+        )
+        final = SimpleNamespace(has_tool_calls=False, content="final answer", tool_calls=[])
+        agent._chat_with_vision_fallback = AsyncMock(side_effect=[first, final])
+
+        result = await agent._run_agent_loop([], {}, session_id="session-1")
+
+        self.assertEqual(result, "final answer")
+        agent._tool_executor.execute_parallel.assert_not_awaited()
+        agent._session_manager.add_message.assert_not_called()
+        self.assertFalse(any(message.get("tool_calls") for message in []))
+
+
+
 class StopAccountTaskCleanupTest(unittest.IsolatedAsyncioTestCase):
     """停止账号时，任务字典可能已被并发清理清空。
 
