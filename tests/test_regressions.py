@@ -458,7 +458,6 @@ class AgentToolLoopLimitRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "final answer")
         agent._tool_executor.execute_parallel.assert_not_awaited()
         agent._session_manager.add_message.assert_not_called()
-        self.assertFalse(any(message.get("tool_calls") for message in []))
 
 
 
