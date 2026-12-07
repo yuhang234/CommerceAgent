@@ -95,7 +95,8 @@ class CustomerAgent(Bot):
         super().__init__()
         self._is_initialized = False
 
-        # 配置参数
+        # Keep constructor-level runtime overrides separate from global LLM settings.
+        self._db_path_override = db_path
         self._config = AgentConfig(
             db_path=db_path or DEFAULT_DB_PATH,
             token_window=token_window,
@@ -133,8 +134,25 @@ class CustomerAgent(Bot):
             return True
 
         try:
-            # 1. 从配置文件加载配置
-            self._config = AgentConfig.load_from_config()
+            # 1. Load global settings (especially the LLM profile), while
+            # preserving runtime options supplied through CustomerAgent(...).
+            constructor_config = self._config
+            loaded_config = AgentConfig.load_from_config()
+            if self._db_path_override is not None:
+                loaded_config.db_path = self._db_path_override
+            for field_name in (
+                "token_window",
+                "compress_ratio",
+                "retain_count",
+                "max_loops",
+                "temperature",
+            ):
+                setattr(
+                    loaded_config,
+                    field_name,
+                    getattr(constructor_config, field_name),
+                )
+            self._config = loaded_config
 
             # 2. 验证配置
             if not self._config.validate():
