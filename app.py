@@ -65,9 +65,38 @@ def main():
     # 设置 Playwright 浏览器路径
     browsers_path = setup_playwright_browsers_path()
 
+    # 高分屏缩放策略（必须在创建 QApplication 之前设置）
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+
     # 创建应用
     app = QApplication(sys.argv)
     app.setApplicationName("Agent-Customer")
+
+    # 统一字体（微软雅黑 UI 优先，回退 Segoe UI / 无衬线）
+    from PyQt6.QtGui import QFont
+    app_font = QFont("Microsoft YaHei UI", 10)
+    app_font.setFamilies(["Microsoft YaHei UI", "Segoe UI", "PingFang SC"])
+    app.setFont(app_font)
+
+    # 读取持久化的主题设置
+    from PyQt6.QtCore import QSettings
+    from qfluentwidgets import setTheme, setThemeColor, Theme
+    from ui.theme import BRAND_COLOR, apply_app_palette
+
+    # 品牌主色（设计稿 #665BE8）：影响所有 qfluentwidgets 控件的强调色
+    setThemeColor(BRAND_COLOR)
+
+    ui_settings = QSettings("CommerceAgent", "UI")
+    theme_val = ui_settings.value("theme", "AUTO")
+    if theme_val == "LIGHT":
+        setTheme(Theme.LIGHT)
+    elif theme_val == "DARK":
+        setTheme(Theme.DARK)
+    else:
+        setTheme(Theme.AUTO)
+
+    # 同步 QPalette，使普通 QWidget 的底色也跟随主题
+    apply_app_palette()
 
     # 创建主窗口
     logger = _get_logger("App")

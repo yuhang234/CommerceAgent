@@ -92,6 +92,10 @@ app.py                  入口：配置 → DI 容器 → 数据库 → 日志 �
 ├── database/           SQLAlchemy 模型与知识检索
 ├── service/            UI 与数据层之间的薄封装
 ├── ui/                 PyQt6 + Fluent Widgets 界面
+│   ├── theme/          设计令牌（色板/间距/字号）与深浅主题 QSS
+│   ├── components/     通用组件：页面头、状态概览条、空状态、状态胶囊、顶部面包屑
+│   ├── overview_ui.py  状态概览（账号/自动回复/知识/关键词的真实汇总）
+│   └── *_ui.py         自动回复、账号、知识库、关键词、日志、设置各页面
 ├── utils/              日志、LLM 传输、密钥存储、运行时路径
 └── scripts/            PyInstaller spec、Inno Setup、抓包与调试脚本
 ```
@@ -107,9 +111,10 @@ app.py                  入口：配置 → DI 容器 → 数据库 → 日志 �
 ## 开发
 
 ```bash
-python -m unittest discover -v          # 测试（15 个用例文件，覆盖消息路由/多模态/配置/打包）
+python -m unittest discover -v          # 测试（覆盖消息路由/多模态/配置/打包/界面重构）
 python -m compileall -q Agent Channel Message bridge core database service ui utils
 python scripts/capture_pdd_ws.py        # 抓取拼多多 WebSocket 原始报文，排查协议问题
+python scripts/capture_ui.py            # 浅色/深色两套界面截图到 temp/ui_shots/，用于视觉回归
 ```
 
 CI：`.github/workflows/build-windows.yml`，推 `v*` tag 自动构建安装包并发布 Release。
