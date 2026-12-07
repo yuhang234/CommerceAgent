@@ -96,7 +96,7 @@ class CustomerAgent(Bot):
         self._is_initialized = False
 
         # Keep constructor-level runtime overrides separate from global LLM settings.
-        self._db_path_override = db_path
+        self._db_path_override = db_path or None
         self._config = AgentConfig(
             db_path=db_path or DEFAULT_DB_PATH,
             token_window=token_window,
