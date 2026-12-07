@@ -1,0 +1,43 @@
+name: pull-request-tests
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+# PR validation must remain read-only, including for forked contributions.
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Create Python 3.11 environment and install locked dependencies
+        run: |
+          uv venv --python 3.11 .venv
+          uv sync --locked
+
+      - name: Compile Python modules
+        run: .venv\Scripts\python.exe -m compileall -q Agent Channel Message bridge core database service ui utils
+
+      - name: Run unit and regression tests
+        run: .venv\Scripts\python.exe -m unittest discover -v
