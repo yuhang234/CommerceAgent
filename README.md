@@ -111,13 +111,16 @@ app.py                  入口：配置 → DI 容器 → 数据库 → 日志 �
 ## 开发
 
 ```bash
-python -m unittest discover -v          # 测试（覆盖消息路由/多模态/配置/打包/界面重构）
+python -m unittest discover -v          # 单元与回归测试
 python -m compileall -q Agent Channel Message bridge core database service ui utils
 python scripts/capture_pdd_ws.py        # 抓取拼多多 WebSocket 原始报文，排查协议问题
 python scripts/capture_ui.py            # 浅色/深色两套界面截图到 temp/ui_shots/，用于视觉回归
 ```
 
-CI：`.github/workflows/build-windows.yml`，推 `v*` tag 自动构建安装包并发布 Release。
+### CI
+
+- **Pull Request 验证**：`.github/workflows/pull-request-tests.yml` 在 PR 指向 `main` 时自动运行。使用 Windows Runner、Python 3.11 和 `uv sync --locked`，随后执行 `compileall` 与完整 `unittest` 套件。
+- **Windows 安装包与 Release**：`.github/workflows/build-windows.yml` 支持手动触发；推送 `v*` 标签时构建安装程序并发布 GitHub Release。
 
 ---
 
