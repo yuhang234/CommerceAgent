@@ -114,6 +114,50 @@ class CustomerAgentConstructorConfigTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(agent._config.temperature, 0.9)
             await agent.close()
 
+    async def test_agent_config_defaults_are_used_when_no_runtime_options_are_supplied(self):
+        loaded_config = AgentConfig(
+            db_path="global.db",
+            provider="deepseek",
+            model_name="deepseek-chat",
+            api_key="test-key",
+        )
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                self.tools = []
+
+            async def initialize(self):
+                pass
+
+            async def close(self):
+                pass
+
+        session = mock.Mock()
+        with mock.patch.object(
+            customer_agent_module.AgentConfig,
+            "load_from_config",
+            return_value=loaded_config,
+        ), mock.patch.object(
+            customer_agent_module, "LLMClient", FakeClient
+        ), mock.patch.object(
+            customer_agent_module, "SessionManager", return_value=session
+        ) as session_manager, mock.patch.object(
+            customer_agent_module, "get_tools_for_llm", return_value=[]
+        ):
+            agent = CustomerAgent()
+            self.assertTrue(await agent.initialize_async())
+
+            session_manager.assert_called_once_with(
+                db_path="global.db",
+                token_window=AgentConfig().token_window,
+                compress_ratio=AgentConfig().compress_ratio,
+                retain_count=AgentConfig().retain_count,
+                model_name="deepseek-chat",
+            )
+            self.assertEqual(agent._config.max_loops, AgentConfig().max_loops)
+            self.assertEqual(agent._config.temperature, AgentConfig().temperature)
+            await agent.close()
+
 
 if __name__ == "__main__":
     unittest.main()
