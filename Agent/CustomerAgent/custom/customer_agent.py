@@ -38,15 +38,7 @@ from Agent.CustomerAgent.custom.tool_decorator import get_tools_for_llm
 from utils.logger_loguru import get_logger
 
 # 导入重构后的模块
-from Agent.CustomerAgent.custom.agent_config import (
-    AgentConfig,
-    DEFAULT_DB_PATH,
-    DEFAULT_TOKEN_WINDOW,
-    DEFAULT_COMPRESS_RATIO,
-    DEFAULT_RETAIN_COUNT,
-    DEFAULT_MAX_LOOPS,
-    DEFAULT_TEMPERATURE,
-)
+from Agent.CustomerAgent.custom.agent_config import AgentConfig
 from Agent.CustomerAgent.custom.llm_client import LLMClient, LLMResponse
 from Agent.CustomerAgent.custom.message_builder import MessageBuilder
 from Agent.CustomerAgent.custom.multimodal import (
