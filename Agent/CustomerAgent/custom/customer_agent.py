@@ -86,25 +86,30 @@ class CustomerAgent(Bot):
     def __init__(
         self,
         db_path: Optional[str] = None,
-        token_window: int = DEFAULT_TOKEN_WINDOW,
-        compress_ratio: float = DEFAULT_COMPRESS_RATIO,
-        retain_count: int = DEFAULT_RETAIN_COUNT,
-        max_loops: int = DEFAULT_MAX_LOOPS,
-        temperature: float = DEFAULT_TEMPERATURE,
+        token_window: Optional[int] = None,
+        compress_ratio: Optional[float] = None,
+        retain_count: Optional[int] = None,
+        max_loops: Optional[int] = None,
+        temperature: Optional[float] = None,
     ):
         super().__init__()
         self._is_initialized = False
 
-        # Keep constructor-level runtime overrides separate from global LLM settings.
+        # None means "not supplied": let the global config (then AgentConfig
+        # defaults) provide the value. Explicit constructor values take priority.
+        self._runtime_overrides = {
+            name: value
+            for name, value in {
+                "token_window": token_window,
+                "compress_ratio": compress_ratio,
+                "retain_count": retain_count,
+                "max_loops": max_loops,
+                "temperature": temperature,
+            }.items()
+            if value is not None
+        }
         self._db_path_override = db_path or None
-        self._config = AgentConfig(
-            db_path=db_path or DEFAULT_DB_PATH,
-            token_window=token_window,
-            compress_ratio=compress_ratio,
-            retain_count=retain_count,
-            max_loops=max_loops,
-            temperature=temperature,
-        )
+        self._config = AgentConfig()
 
         # 子组件（延迟初始化）
         self._llm_client: Optional[LLMClient] = None
@@ -136,22 +141,11 @@ class CustomerAgent(Bot):
         try:
             # 1. Load global settings (especially the LLM profile), while
             # preserving runtime options supplied through CustomerAgent(...).
-            constructor_config = self._config
             loaded_config = AgentConfig.load_from_config()
             if self._db_path_override is not None:
                 loaded_config.db_path = self._db_path_override
-            for field_name in (
-                "token_window",
-                "compress_ratio",
-                "retain_count",
-                "max_loops",
-                "temperature",
-            ):
-                setattr(
-                    loaded_config,
-                    field_name,
-                    getattr(constructor_config, field_name),
-                )
+            for field_name, value in self._runtime_overrides.items():
+                setattr(loaded_config, field_name, value)
             self._config = loaded_config
 
             # 2. 验证配置
