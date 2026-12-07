@@ -6,7 +6,7 @@ from Agent.CustomerAgent.custom.agent_config import AgentConfig
 
 class AgentConfigValidationTests(unittest.TestCase):
     def test_max_loops_must_be_a_positive_integer(self):
-        for value in (0, -1, True, 1.5, "2"):
+        for value in (0, -1, True, 1.5, 0.0, None, "2"):
             with self.subTest(max_loops=value):
                 config = AgentConfig(max_loops=value)
                 with patch.object(
