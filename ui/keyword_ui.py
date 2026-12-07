@@ -1,190 +1,293 @@
 # 关键词管理界面
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QWidget, QLabel, 
-                            QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-                            QInputDialog, QMessageBox)
-from PyQt6.QtGui import QFont, QIcon
-from qfluentwidgets import (SubtitleLabel, CaptionLabel, BodyLabel, 
-                           PrimaryPushButton, PushButton, 
-                           ScrollArea, FluentIcon as FIF,
-                           TableWidget)
+from PyQt6.QtWidgets import (
+    QFrame, QHBoxLayout, QVBoxLayout, QWidget, QLabel,
+    QTableWidgetItem, QHeaderView, QAbstractItemView,
+    QInputDialog, QMessageBox, QStyledItemDelegate, QStyle,
+    QDialog,
+)
+from PyQt6.QtGui import QFont, QPainter, QBrush, QColor, QPen
+from qfluentwidgets import (
+    CaptionLabel, PrimaryPushButton, PushButton, SearchLineEdit,
+    FluentIcon as FIF, TableWidget, InfoBar, InfoBarPosition,
+    IconWidget, LineEdit, TextEdit, StrongBodyLabel,
+)
 from service.keyword_service import keyword_service
+from ui.theme import (
+    get_palette, Radius, Spacing, FontSize, FontWeight,
+    get_common_table_qss, get_toolbar_card_qss, get_dialog_qss, to_qcolor,
+)
+from ui.components import PageHeader, OverviewStrip, EmptyStateWidget
+
+
+class KeywordChipDelegate(QStyledItemDelegate):
+    """关键词以现代化 Chip/Pill 标签形式绘制"""
+
+    def paint(self, painter: QPainter, option, index):
+        if index.column() == 1:
+            text = index.data(Qt.ItemDataRole.DisplayRole)
+            if not text:
+                return
+
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            p = get_palette()
+            rect = option.rect
+
+            font = QFont("Microsoft YaHei UI", FontSize.BODY_SM, FontWeight.MEDIUM)
+            painter.setFont(font)
+            metrics = painter.fontMetrics()
+            text_width = metrics.horizontalAdvance(text)
+            chip_width = min(max(text_width + 24, 56), max(rect.width() - Spacing.LG, 64))
+            chip_height = 26
+
+            chip_x = rect.x() + Spacing.SM
+            chip_y = rect.y() + (rect.height() - chip_height) // 2
+
+            is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+            bg_color = QColor(p.accent_subtle if is_selected else p.surface_2)
+            border_color = QColor(p.accent if is_selected else p.border)
+
+            painter.setPen(QPen(border_color, 1))
+            painter.setBrush(QBrush(bg_color))
+            painter.drawRoundedRect(chip_x, chip_y, chip_width, chip_height, Radius.FULL, Radius.FULL)
+
+            text_color = QColor(p.accent if is_selected else p.text_primary)
+            painter.setPen(text_color)
+            elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, chip_width - 16)
+            painter.drawText(
+                chip_x, chip_y, chip_width, chip_height,
+                Qt.AlignmentFlag.AlignCenter, elided
+            )
+
+            painter.restore()
+        else:
+            super().paint(painter, option, index)
 
 
 class KeywordTableWidget(TableWidget):
     """关键词表格组件"""
-    
-    # 定义信号
-    edit_clicked = pyqtSignal(str)  # 编辑按钮点击信号，传递关键词
-    delete_clicked = pyqtSignal(str)  # 删除按钮点击信号，传递关键词
-    
+
+    edit_clicked = pyqtSignal(str)
+    delete_clicked = pyqtSignal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setupTable()
-        
+
     def setupTable(self):
         """设置表格"""
-        # 设置列数和表头
-        self.setColumnCount(2)
-        self.setHorizontalHeaderLabels(['关键词', '操作'])
-        
-        # 设置表格属性
-        self.setAlternatingRowColors(True)  # 交替行颜色
-        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)  # 选择整行
-        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)  # 单选
-        self.verticalHeader().setVisible(False)  # 隐藏行号
-        
-        # 设置列宽
+        self.setColumnCount(4)
+        self.setHorizontalHeaderLabels(['序号', '关键词', '匹配规则', '操作'])
+
+        self.setAlternatingRowColors(True)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.verticalHeader().setVisible(False)
+        self.setStyleSheet(get_common_table_qss())
+
+        self.setItemDelegateForColumn(1, KeywordChipDelegate(self))
+
         header = self.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # 关键词列自动拉伸
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)   # 操作列固定宽度
-        
-        self.setColumnWidth(1, 250)  # 操作列
-        
-        # 设置行高
-        self.verticalHeader().setDefaultSectionSize(50)
-        
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.setColumnWidth(0, 68)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.setColumnWidth(2, 160)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.setColumnWidth(3, 180)
+        self.verticalHeader().setDefaultSectionSize(44)
+
+    def update_theme(self):
+        self.setStyleSheet(get_common_table_qss())
+        p = get_palette()
+        for row in range(self.rowCount()):
+            idx_item = self.item(row, 0)
+            if idx_item:
+                idx_item.setForeground(to_qcolor(p.text_secondary))
+            rule_item = self.item(row, 2)
+            if rule_item:
+                rule_item.setForeground(to_qcolor(p.text_secondary))
+        self.viewport().update()
+
     def addKeyword(self, keyword: str):
         """添加关键词到表格"""
+        p = get_palette()
         row = self.rowCount()
         self.insertRow(row)
-        
-        # 关键词
+
+        idx_item = QTableWidgetItem(f"{row + 1:02d}")
+        idx_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        idx_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+        idx_item.setForeground(to_qcolor(p.text_secondary))
+        self.setItem(row, 0, idx_item)
+
         keyword_item = QTableWidgetItem(keyword)
         keyword_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
-        self.setItem(row, 0, keyword_item)
-        
-        # 操作按钮
+        self.setItem(row, 1, keyword_item)
+
+        rule_item = QTableWidgetItem("包含匹配 · 转人工")
+        rule_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        rule_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+        rule_item.setForeground(to_qcolor(p.text_secondary))
+        self.setItem(row, 2, rule_item)
+
         action_widget = QWidget()
         action_layout = QHBoxLayout(action_widget)
-        action_layout.setContentsMargins(5, 5, 5, 5)
-        action_layout.setSpacing(5)
+        action_layout.setContentsMargins(4, 2, 4, 2)
+        action_layout.setSpacing(Spacing.XS)
         action_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        
-        # 编辑按钮
+
         edit_btn = PushButton("编辑")
         edit_btn.setIcon(FIF.EDIT)
-        edit_btn.setFixedSize(100, 30)
+        edit_btn.setFixedHeight(28)
         edit_btn.clicked.connect(lambda: self.edit_clicked.emit(keyword))
-        
-        # 删除按钮
+
         delete_btn = PushButton("删除")
         delete_btn.setIcon(FIF.DELETE)
-        delete_btn.setFixedSize(100, 30)
+        delete_btn.setFixedHeight(28)
         delete_btn.clicked.connect(lambda: self.delete_clicked.emit(keyword))
-        
+
         action_layout.addWidget(edit_btn)
         action_layout.addWidget(delete_btn)
-        self.setCellWidget(row, 1, action_widget)
-        
+        self.setCellWidget(row, 3, action_widget)
+
     def clearTable(self):
-        """清空表格"""
         self.setRowCount(0)
 
 
 class KeywordManagerWidget(QFrame):
     """关键词管理主界面"""
-    
+
     def __init__(self, parent=None):
         super().__init__(parent=parent)
-        self.keywords_data = []  # 存储关键词数据
+        self.keywords_data = []
+        self._filter_keyword = ""
         self.setupUI()
         self.loadKeywordsFromDB()
-        
+
     def setupUI(self):
         """设置主界面UI"""
-        # 主布局
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(30, 30, 30, 30)
-        main_layout.setSpacing(25)
-        
-        # 创建头部区域
-        header_widget = self.createHeaderWidget()
-        
-        # 创建内容区域（表格）
-        self.table_widget = KeywordTableWidget()
-        
-        # 连接表格信号
+        main_layout.setContentsMargins(Spacing.XL, Spacing.XL, Spacing.XL, Spacing.XL)
+        main_layout.setSpacing(Spacing.MD)
+
+        # 统一 PageHeader
+        self.header = PageHeader(
+            title="关键词",
+            subtitle="配置触发转人工或优先处理的敏感词与意图关键词",
+            parent=self,
+        )
+
+        # 搜索过滤框
+        self.search_edit = SearchLineEdit(self)
+        self.search_edit.setPlaceholderText("快速搜索关键词...")
+        self.search_edit.setFixedWidth(210)
+        self.search_edit.setFixedHeight(32)
+        self.search_edit.textChanged.connect(self._on_search_changed)
+
+        self.import_btn = PushButton("批量导入", self)
+        self.import_btn.setIcon(FIF.FOLDER_ADD)
+        self.import_btn.setFixedHeight(32)
+
+        self.add_btn = PrimaryPushButton("添加关键词", self)
+        self.add_btn.setIcon(FIF.ADD)
+        self.add_btn.setFixedHeight(32)
+
+        self.header.add_action_widget(self.search_edit)
+        self.header.add_action_widget(self.import_btn)
+        self.header.add_action_widget(self.add_btn)
+
+        # 概览统计条（全部来自真实关键词数据）
+        self.overview_strip = OverviewStrip(parent=self)
+        self.overview_strip.add_stat("关键词总数", "0", "text_primary", icon=FIF.EDIT)
+        self.overview_strip.add_stat("当前显示", "0", "accent", icon=FIF.SEARCH)
+        self.overview_strip.add_stat("匹配方式", "包含匹配", "info", icon=FIF.INFO)
+
+        # 规则说明条
+        self.rule_banner = QFrame(self)
+        self.rule_banner.setObjectName("ToolbarCard")
+        banner_layout = QHBoxLayout(self.rule_banner)
+        banner_layout.setContentsMargins(Spacing.MD, Spacing.XS, Spacing.MD, Spacing.XS)
+        banner_layout.setSpacing(Spacing.SM)
+
+        self.banner_icon = IconWidget(FIF.INFO, self.rule_banner)
+        self.banner_icon.setFixedSize(16, 16)
+        self.banner_text = QLabel(
+            "匹配机制：买家消息包含以下任意关键词（不区分大小写）时，将自动跳过 AI 回复并转接人工客服。",
+            self.rule_banner,
+        )
+        self.banner_text.setFont(QFont("Microsoft YaHei UI", FontSize.BODY_SM))
+        self.banner_text.setWordWrap(True)
+        banner_layout.addWidget(self.banner_icon)
+        banner_layout.addWidget(self.banner_text, 1)
+
+        # 兼容性统计标签
+        self.stats_label = CaptionLabel("共 0 个关键词", self)
+        self.stats_label.setVisible(False)
+
+        # 表格
+        self.table_widget = KeywordTableWidget(self)
         self.table_widget.edit_clicked.connect(self.onEditKeyword)
         self.table_widget.delete_clicked.connect(self.onDeleteKeyword)
-        
-        # 连接按钮信号
+
+        # 空状态提示
+        self.empty_state = EmptyStateWidget(
+            icon=FIF.EDIT,
+            title="暂无任何关键词",
+            description="您可以添加常用关键词，或一键导入系统推荐的标准客服关键词。",
+            button_text="填充示例关键词",
+            on_button_click=self.initializeSampleKeywords,
+            parent=self,
+        )
+        self.empty_state.setVisible(False)
+
+        main_layout.addWidget(self.header)
+        main_layout.addWidget(self.overview_strip)
+        main_layout.addWidget(self.rule_banner)
+        main_layout.addWidget(self.empty_state, 1)
+        main_layout.addWidget(self.table_widget, 1)
+
         self.add_btn.clicked.connect(self.onAddKeyword)
         self.import_btn.clicked.connect(self.onImportKeywords)
-        
-        # 添加到主布局
-        main_layout.addWidget(header_widget)
-        main_layout.addWidget(self.table_widget, 1)
-        
-        # 设置对象名
-        self.setObjectName("关键词管理")
-    
-    def createHeaderWidget(self):
-        """创建头部区域"""
-        header_widget = QWidget()
-        header_layout = QHBoxLayout(header_widget)
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(20)
-        
-        # 标题
-        title_label = SubtitleLabel("关键词管理")
-        
-        # 统计信息
-        self.stats_label = CaptionLabel("共 0 个关键词")
-        
-        # 左侧标题区域
-        title_area = QWidget()
-        title_layout = QVBoxLayout(title_area)
-        title_layout.setContentsMargins(0, 0, 0, 0)
-        title_layout.setSpacing(5)
-        title_layout.addWidget(title_label)
-        title_layout.addWidget(self.stats_label)
-        
-        # 添加关键词按钮
-        self.add_btn = PrimaryPushButton("添加关键词")
-        self.add_btn.setIcon(FIF.ADD)
-        self.add_btn.setFixedSize(120, 40)
-        
-        # 批量导入按钮
-        self.import_btn = PushButton("批量导入")
-        self.import_btn.setIcon(FIF.FOLDER_ADD)
-        self.import_btn.setFixedSize(120, 40)
-        
-        # 按钮容器
-        buttons_widget = QWidget()
-        buttons_layout = QHBoxLayout(buttons_widget)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setSpacing(10)
-        buttons_layout.addWidget(self.import_btn)
-        buttons_layout.addWidget(self.add_btn)
-        
-        # 添加到头部布局
-        header_layout.addWidget(title_area)
-        header_layout.addStretch()
-        header_layout.addWidget(buttons_widget)
-        
-        return header_widget
-    
 
-    
+        self.setObjectName("关键词管理")
+        self.update_theme()
+
+    def update_theme(self):
+        p = get_palette()
+        self.rule_banner.setStyleSheet(get_toolbar_card_qss())
+        self.banner_text.setStyleSheet(f"color: {p.text_secondary}; background: transparent;")
+        try:
+            self.banner_icon.setIcon(FIF.INFO.icon(color=to_qcolor(p.accent)))
+        except Exception:
+            pass
+        self.table_widget.update_theme()
+
+    def createHeaderWidget(self):
+        """兼容保留原接口"""
+        return self.header
+
+    def _on_search_changed(self, text: str):
+        self._filter_keyword = text.strip().lower()
+        self.refreshKeywordList()
+
     def loadKeywordsFromDB(self):
         """从数据库加载关键词数据"""
         try:
-            # 从数据库获取所有关键词
             keywords = keyword_service.get_all_keywords()
             self.keywords_data = [{"keyword": kw["keyword"]} for kw in keywords]
-            
-            # 如果数据库为空，初始化示例关键词
+
             if not self.keywords_data:
                 self.initializeSampleKeywords()
-            
+
             self.refreshKeywordList()
         except Exception as e:
             print(f"加载关键词失败: {e}")
-            # 如果数据库加载失败，使用示例数据
             self.initializeSampleKeywords()
-    
+
     def initializeSampleKeywords(self):
         """初始化示例关键词到数据库"""
         sample_keywords = [
@@ -193,119 +296,163 @@ class KeywordManagerWidget(QFrame):
             "退款", "没有效果", "骗人", "投诉", "纠纷", "开发票", "开票",
             "烂", "取消", "备注"
         ]
-        
-        # 将示例关键词添加到数据库
+
         for keyword in sample_keywords:
             if keyword_service.add_keyword(keyword):
                 self.keywords_data.append({"keyword": keyword})
 
         self._reload_runtime_keywords()
         self.refreshKeywordList()
-    
+
     def refreshKeywordList(self):
         """刷新关键词列表"""
-        # 清空表格
         self.table_widget.clearTable()
-        
-        # 添加关键词到表格
-        for keyword_data in self.keywords_data:
+
+        filtered = [
+            item for item in self.keywords_data
+            if not self._filter_keyword or self._filter_keyword in item["keyword"].lower()
+        ]
+
+        has_items = len(filtered) > 0
+        if not self.keywords_data:
+            self.empty_state.title_label.setText("暂无任何关键词")
+            if hasattr(self.empty_state, "desc_label"):
+                self.empty_state.desc_label.setText("您可以添加常用关键词，或一键导入系统推荐的标准客服关键词。")
+            if hasattr(self.empty_state, "action_btn"):
+                self.empty_state.action_btn.setVisible(True)
+        elif not filtered:
+            self.empty_state.title_label.setText("未找到匹配关键词")
+            if hasattr(self.empty_state, "desc_label"):
+                self.empty_state.desc_label.setText("请尝试修改搜索关键词。")
+            if hasattr(self.empty_state, "action_btn"):
+                self.empty_state.action_btn.setVisible(False)
+
+        self.empty_state.setVisible(not has_items)
+        self.table_widget.setVisible(has_items)
+
+        for keyword_data in filtered:
             self.table_widget.addKeyword(keyword_data["keyword"])
-        
-        # 更新统计信息
+
         self.updateStats()
-    
+
     def updateStats(self):
-        """更新统计信息"""
+        """更新统计信息（基于真实关键词列表与当前过滤结果）"""
         total_count = len(self.keywords_data)
+        visible_count = len([
+            item for item in self.keywords_data
+            if not self._filter_keyword or self._filter_keyword in item["keyword"].lower()
+        ])
+        self.overview_strip.set_stat_value("关键词总数", str(total_count))
+        self.overview_strip.set_stat_value("当前显示", str(visible_count))
         self.stats_label.setText(f"共 {total_count} 个关键词")
 
     @staticmethod
     def _reload_runtime_keywords():
-        """Refresh the cached message handler after keyword CRUD."""
         try:
             from Message import reload_keywords
             reload_keywords()
         except Exception:
-            # The message system may not be initialized while this UI loads.
             pass
-    
+
+    def _prompt_single_keyword(self, title: str, prompt: str, initial: str = "") -> tuple[str, bool]:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setStyleSheet(get_dialog_qss())
+        dialog.resize(400, 160)
+
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
+        layout.setSpacing(Spacing.MD)
+
+        lbl = StrongBodyLabel(prompt, dialog)
+        edit = LineEdit(dialog)
+        edit.setText(initial)
+        edit.setFixedHeight(32)
+        edit.setPlaceholderText("例如：退款、开发票、人工客服")
+        edit.selectAll()
+
+        btns = QHBoxLayout()
+        btns.setSpacing(Spacing.SM)
+        cancel_btn = PushButton("取消", dialog)
+        cancel_btn.setFixedHeight(32)
+        cancel_btn.clicked.connect(dialog.reject)
+        ok_btn = PrimaryPushButton("确定", dialog)
+        ok_btn.setFixedHeight(32)
+        ok_btn.clicked.connect(dialog.accept)
+        btns.addStretch()
+        btns.addWidget(cancel_btn)
+        btns.addWidget(ok_btn)
+
+        layout.addWidget(lbl)
+        layout.addWidget(edit)
+        layout.addLayout(btns)
+        ok = dialog.exec() == QDialog.DialogCode.Accepted
+        return edit.text(), ok
+
     def onEditKeyword(self, keyword: str):
-        """编辑关键词回调"""
-        text, ok = QInputDialog.getText(
-            self, '编辑关键词', 
-            '请修改关键词:', 
-            text=keyword  # 预填充当前关键词
-        )
-        
+        text, ok = self._prompt_single_keyword('编辑关键词', '请修改关键词:', initial=keyword)
+
         if ok and text.strip():
             new_keyword = text.strip()
-            
-            # 如果没有修改，直接返回
             if new_keyword == keyword:
                 return
-                
-            # 使用统一的更新方法
+
             if self.updateKeyword(keyword, new_keyword):
-                QMessageBox.information(self, '成功', f'关键词修改成功!\n"{keyword}" -> "{new_keyword}"')
+                InfoBar.success(
+                    title="修改成功",
+                    content=f'"{keyword}" -> "{new_keyword}"',
+                    position=InfoBarPosition.TOP,
+                    duration=2000,
+                    parent=self,
+                )
             else:
                 QMessageBox.warning(self, '失败', f'关键词修改失败!\n新关键词 "{new_keyword}" 可能已存在或为空')
-    
+
     def onDeleteKeyword(self, keyword: str):
-        """删除关键词回调"""
-        # 确认删除
         reply = QMessageBox.question(
-            self, '确认删除', 
+            self, '确认删除',
             f'确定要删除关键词 "{keyword}" 吗？',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
         )
-        
+
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                # 从数据库删除关键词
                 if keyword_service.delete_keyword(keyword):
-                    print(f"成功删除关键词: {keyword}")
-                    # 从本地数据中移除
                     self.keywords_data = [k for k in self.keywords_data if k["keyword"] != keyword]
                     self._reload_runtime_keywords()
                     self.refreshKeywordList()
-                    QMessageBox.information(self, '成功', f'关键词 "{keyword}" 删除成功!')
+                    InfoBar.success(
+                        title="删除成功",
+                        content=f'关键词 "{keyword}" 已删除',
+                        position=InfoBarPosition.TOP,
+                        duration=2000,
+                        parent=self,
+                    )
                 else:
-                    print(f"删除关键词失败: {keyword}")
                     QMessageBox.warning(self, '失败', f'删除关键词 "{keyword}" 失败!')
             except Exception as e:
-                print(f"删除关键词出错: {e}")
                 QMessageBox.critical(self, '错误', f'删除关键词时出错: {str(e)}')
-        
+
     def addKeyword(self, keyword: str):
-        """添加新关键词"""
         try:
-            # 检查关键词是否为空
             if not keyword.strip():
-                print("关键词不能为空")
                 return False
-                
-            # 添加到数据库
+
             if keyword_service.add_keyword(keyword.strip()):
-                print(f"成功添加关键词: {keyword}")
-                # 添加到本地数据
                 self.keywords_data.append({"keyword": keyword.strip()})
                 self._reload_runtime_keywords()
                 self.refreshKeywordList()
                 return True
             else:
-                print(f"添加关键词失败: {keyword} (可能已存在)")
                 return False
         except Exception as e:
             print(f"添加关键词出错: {e}")
             return False
-    
+
     def removeKeyword(self, keyword: str):
-        """移除关键词"""
         try:
-            # 从数据库删除
             if keyword_service.delete_keyword(keyword):
-                # 从本地数据中移除
                 self.keywords_data = [k for k in self.keywords_data if k["keyword"] != keyword]
                 self._reload_runtime_keywords()
                 self.refreshKeywordList()
@@ -315,70 +462,92 @@ class KeywordManagerWidget(QFrame):
         except Exception as e:
             print(f"移除关键词出错: {e}")
             return False
-            
+
     def updateKeyword(self, old_keyword: str, new_keyword: str):
-        """更新关键词"""
         try:
-            # 检查关键词是否为空
             if not new_keyword.strip():
-                print("新关键词不能为空")
                 return False
-                
-            # 如果没有修改，直接返回成功
+
             if old_keyword == new_keyword.strip():
                 return True
-                
-            # 更新数据库
+
             if keyword_service.update_keyword(old_keyword, new_keyword.strip()):
-                print(f"成功更新关键词: {old_keyword} -> {new_keyword}")
-                
-                # 更新本地数据
                 for i, kw_data in enumerate(self.keywords_data):
                     if kw_data["keyword"] == old_keyword:
                         self.keywords_data[i]["keyword"] = new_keyword.strip()
                         break
 
                 self._reload_runtime_keywords()
-                
-                # 刷新界面
                 self.refreshKeywordList()
                 return True
             else:
-                print(f"更新关键词失败: {old_keyword} -> {new_keyword} (可能已存在)")
                 return False
         except Exception as e:
             print(f"更新关键词出错: {e}")
             return False
-    
+
     def reloadKeywords(self):
-        """重新加载关键词数据"""
         self.loadKeywordsFromDB()
-        
+
     def onAddKeyword(self):
-        """添加关键词按钮点击事件"""
-        text, ok = QInputDialog.getText(self, '添加关键词', '请输入关键词:')
+        text, ok = self._prompt_single_keyword('添加关键词', '请输入关键词:')
         if ok and text.strip():
             if self.addKeyword(text.strip()):
-                QMessageBox.information(self, '成功', f'关键词 "{text.strip()}" 添加成功!')
+                InfoBar.success(
+                    title="添加成功",
+                    content=f'关键词 "{text.strip()}" 已生效',
+                    position=InfoBarPosition.TOP,
+                    duration=2000,
+                    parent=self,
+                )
             else:
                 QMessageBox.warning(self, '失败', f'关键词 "{text.strip()}" 添加失败，可能已存在!')
-    
+
     def onImportKeywords(self):
-        """批量导入关键词按钮点击事件"""
-        text, ok = QInputDialog.getMultiLineText(
-            self, '批量导入关键词', 
-            '请输入关键词，每行一个:\n(空行将被忽略)'
-        )
-        if ok and text.strip():
-            keywords = [line.strip() for line in text.split('\n') if line.strip()]
-            success_count = 0
-            duplicate_count = 0
-            
-            for keyword in keywords:
-                if self.addKeyword(keyword):
-                    success_count += 1
-                else:
-                    duplicate_count += 1
-            
-            message = f'导入完成!\n成功: {success_count} 个\n重复/失败: {duplicate_count} 个'
-            QMessageBox.information(self, '导入结果', message)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("批量导入关键词")
+        dialog.setStyleSheet(get_dialog_qss())
+        dialog.resize(460, 340)
+
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
+        layout.setSpacing(Spacing.MD)
+
+        lbl = StrongBodyLabel("请输入关键词（每行一个，空行自动忽略）:", dialog)
+        editor = TextEdit(dialog)
+        editor.setPlaceholderText("退款\n投诉\n开发票")
+
+        btns = QHBoxLayout()
+        btns.setSpacing(Spacing.SM)
+        cancel_btn = PushButton("取消", dialog)
+        cancel_btn.setFixedHeight(32)
+        cancel_btn.clicked.connect(dialog.reject)
+        ok_btn = PrimaryPushButton("开始导入", dialog)
+        ok_btn.setFixedHeight(32)
+        ok_btn.clicked.connect(dialog.accept)
+        btns.addStretch()
+        btns.addWidget(cancel_btn)
+        btns.addWidget(ok_btn)
+
+        layout.addWidget(lbl)
+        layout.addWidget(editor, 1)
+        layout.addLayout(btns)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            text = editor.toPlainText()
+            if text.strip():
+                keywords = [line.strip() for line in text.split('\n') if line.strip()]
+                success_count = 0
+                duplicate_count = 0
+
+                for keyword in keywords:
+                    if self.addKeyword(keyword):
+                        success_count += 1
+                    else:
+                        duplicate_count += 1
+
+                message = f'导入完成!\n成功: {success_count} 个\n重复/失败: {duplicate_count} 个'
+                QMessageBox.information(self, '导入结果', message)
+
+
+__all__ = ['KeywordTableWidget', 'KeywordManagerWidget', 'KeywordChipDelegate']

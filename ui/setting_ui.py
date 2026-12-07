@@ -2,16 +2,19 @@
 
 import json
 import os
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QWidget, QLabel,
-                            QFormLayout, QGroupBox, QMessageBox)
+from PyQt6.QtCore import Qt, pyqtSignal, QTime, QSettings
+from PyQt6.QtWidgets import (
+    QFrame, QHBoxLayout, QVBoxLayout, QWidget, QLabel,
+    QFormLayout, QGridLayout, QMessageBox
+)
 from PyQt6.QtGui import QFont
-from qfluentwidgets import (CardWidget, SubtitleLabel, CaptionLabel, BodyLabel,
-                           PrimaryPushButton, PushButton, StrongBodyLabel,
-                           LineEdit, ComboBox, ScrollArea, FluentIcon as FIF,
-                           InfoBar, InfoBarPosition, TextEdit, PasswordLineEdit,
-                           TimePicker)
-from PyQt6.QtCore import QTime
+from qfluentwidgets import (
+    CardWidget, SubtitleLabel, CaptionLabel, BodyLabel,
+    PrimaryPushButton, PushButton, StrongBodyLabel,
+    LineEdit, ComboBox, ScrollArea, FluentIcon as FIF,
+    InfoBar, InfoBarPosition, TextEdit, PasswordLineEdit,
+    TimePicker, ToolButton, SwitchButton, setTheme, Theme, qconfig, isDarkTheme
+)
 from utils.logger_loguru import get_logger
 from config import config, config_base
 from utils.llm_provider import (
@@ -24,8 +27,107 @@ from utils.llm_provider import (
     resolve_tool_capability,
     requires_tool_trust_confirmation,
 )
+from ui.theme import (
+    get_palette, Radius, Spacing, FontSize, FontWeight,
+    refresh_all, get_scroll_area_qss
+)
+from ui.components import PageHeader
 
 
+class AppearanceCard(CardWidget):
+    """外观与个性化设置卡片"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.settings = QSettings("CommerceAgent", "UI")
+        self.setupUI()
+        self.loadSettings()
+
+    def setupUI(self):
+        p = get_palette()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
+        layout.setSpacing(Spacing.MD)
+
+        title_label = StrongBodyLabel("外观与主题")
+        title_label.setFont(QFont("Microsoft YaHei UI", FontSize.SUBTITLE, FontWeight.SEMIBOLD))
+        layout.addWidget(title_label)
+
+        form_layout = QFormLayout()
+        form_layout.setSpacing(Spacing.SM)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+
+        # 主题选择
+        self.theme_combo = ComboBox()
+        self.theme_combo.addItems(["跟随系统", "浅色模式", "深色模式"])
+        self.theme_combo.setFixedWidth(240)
+        self.theme_combo.setFixedHeight(32)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        form_layout.addRow("应用主题:", self.theme_combo)
+
+        # 侧边栏模式
+        self.sidebar_switch = SwitchButton("开启侧边栏自动折叠")
+        self.sidebar_switch.checkedChanged.connect(self._on_sidebar_changed)
+        form_layout.addRow("侧边栏紧凑模式:", self.sidebar_switch)
+
+        layout.addLayout(form_layout)
+
+        description_label = CaptionLabel(
+            "支持根据操作系统自动切换深色/浅色高对比主题，并针对 Windows 11 高分屏自动适配缩放。"
+        )
+        description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+        self.description_label = description_label
+        layout.addWidget(description_label)
+
+    def update_theme(self):
+        p = get_palette()
+        self.description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+
+    def loadSettings(self):
+        """回填已保存的偏好，不触发变更信号（避免启动时覆盖当前主题）"""
+        theme_val = self.settings.value("theme", "AUTO")
+        index = 1 if theme_val == "LIGHT" else 2 if theme_val == "DARK" else 0
+
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(index)
+        self.theme_combo.blockSignals(False)
+
+        compact_val = self.settings.value("compact_sidebar", "false") == "true"
+        self.sidebar_switch.blockSignals(True)
+        self.sidebar_switch.setChecked(compact_val)
+        self.sidebar_switch.blockSignals(False)
+
+    def _on_theme_changed(self, index: int):
+        if index == 1:
+            setTheme(Theme.LIGHT)
+            self.settings.setValue("theme", "LIGHT")
+        elif index == 2:
+            setTheme(Theme.DARK)
+            self.settings.setValue("theme", "DARK")
+        else:
+            setTheme(Theme.AUTO)
+            self.settings.setValue("theme", "AUTO")
+        win = self.window()
+        if hasattr(win, "sync_theme_chrome"):
+            win.sync_theme_chrome()
+        else:
+            refresh_all()
+
+    def _on_sidebar_changed(self, checked: bool):
+        """紧凑模式：真实收起/展开侧边导航（仅切换显示形态，不改任何业务）"""
+        self.settings.setValue("compact_sidebar", "true" if checked else "false")
+        win = self.window()
+        nav = getattr(win, 'navigationInterface', None)
+        if nav is None:
+            return
+        try:
+            if checked:
+                # NavigationInterface 只暴露 expand()，收起需操作 panel
+                nav.panel.collapse()
+            else:
+                nav.expand(useAni=False)
+        except Exception:
+            pass
 
 
 class LLMConfigCard(CardWidget):
@@ -45,7 +147,7 @@ class LLMConfigCard(CardWidget):
         self.setupUI()
 
     def setupUI(self):
-        """设置UI"""
+        p = get_palette()
         self._profile_meta = {
             "endpoint_trust_mode": "default",
             "tool_policy": "enabled",
@@ -53,59 +155,80 @@ class LLMConfigCard(CardWidget):
             "tool_trust_confirmation": "",
         }
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(16)
+        layout.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
+        layout.setSpacing(Spacing.MD)
 
-        # 卡片标题
-        title_label = StrongBodyLabel("LLM模型配置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label = StrongBodyLabel("AI 模型网关配置")
+        title_label.setFont(QFont("Microsoft YaHei UI", FontSize.SUBTITLE, FontWeight.SEMIBOLD))
         layout.addWidget(title_label)
 
-        # 表单布局
-        form_layout = QFormLayout()
-        form_layout.setSpacing(12)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        form_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
+        form_grid = QGridLayout()
+        form_grid.setHorizontalSpacing(Spacing.MD)
+        form_grid.setVerticalSpacing(Spacing.SM)
+        form_grid.setColumnStretch(0, 1)
+        form_grid.setColumnStretch(1, 1)
+
+        def _field_label(text: str) -> CaptionLabel:
+            lbl = CaptionLabel(text)
+            lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.BODY_SM}px;")
+            self._field_labels.append(lbl)
+            return lbl
+
+        self._field_labels = []
 
         # Provider
         self.provider_combo = ComboBox()
+        self.provider_combo.setFixedHeight(32)
         self.provider_combo.setAccessibleName("LLM provider")
         self._provider_values = []
         for provider_value, label in provider_choices():
             self.provider_combo.addItem(label)
             self._provider_values.append(provider_value)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        form_layout.addRow("模型供应商:", self.provider_combo)
 
-        # API Base URL
-        self.api_base_edit = LineEdit()
-        self.api_base_edit.setAccessibleName("LLM Base URL")
-        form_layout.addRow("API Base URL:", self.api_base_edit)
-
+        # 端点信任
         self.endpoint_trust_combo = ComboBox()
+        self.endpoint_trust_combo.setFixedHeight(32)
         self.endpoint_trust_combo.setAccessibleName("LLM endpoint trust mode")
         self._endpoint_trust_values = ["default", "explicit", "local"]
         self.endpoint_trust_combo.addItems(
             ["供应商默认/远程 HTTPS", "自定义远程 HTTPS", "明确允许本地或私有端点"]
         )
-        form_layout.addRow("端点信任:", self.endpoint_trust_combo)
 
-        # API Key
-        self.api_key_edit = PasswordLineEdit()
-        self.api_key_edit.setAccessibleName("LLM API Key")
-        self.api_key_edit.setPlaceholderText("输入您的 API Key")
-        form_layout.addRow("API Key:", self.api_key_edit)
+        # API Base URL
+        self.api_base_edit = LineEdit()
+        self.api_base_edit.setFixedHeight(32)
+        self.api_base_edit.setAccessibleName("LLM Base URL")
 
         # Model Name
         self.model_name_edit = LineEdit()
+        self.model_name_edit.setFixedHeight(32)
         self.model_name_edit.setAccessibleName("LLM model name")
-        form_layout.addRow("模型名称:", self.model_name_edit)
 
-        layout.addLayout(form_layout)
+        # API Key
+        self.api_key_edit = PasswordLineEdit()
+        self.api_key_edit.setFixedHeight(32)
+        self.api_key_edit.setAccessibleName("LLM API Key")
+        self.api_key_edit.setPlaceholderText("输入您的 API Key")
+
+        form_grid.addWidget(_field_label("模型供应商"), 0, 0)
+        form_grid.addWidget(_field_label("端点信任模式"), 0, 1)
+        form_grid.addWidget(self.provider_combo, 1, 0)
+        form_grid.addWidget(self.endpoint_trust_combo, 1, 1)
+
+        form_grid.addWidget(_field_label("API Base URL"), 2, 0)
+        form_grid.addWidget(_field_label("模型名称"), 2, 1)
+        form_grid.addWidget(self.api_base_edit, 3, 0)
+        form_grid.addWidget(self.model_name_edit, 3, 1)
+
+        form_grid.addWidget(_field_label("API Key"), 4, 0, 1, 2)
+        form_grid.addWidget(self.api_key_edit, 5, 0, 1, 2)
+
+        layout.addLayout(form_grid)
 
         action_row = QHBoxLayout()
-        self.reset_provider_default_btn = PushButton("恢复供应商默认")
+        self.reset_provider_default_btn = PushButton("恢复供应商默认配置")
+        self.reset_provider_default_btn.setFixedHeight(30)
         self.reset_provider_default_btn.clicked.connect(self.reset_to_provider_default)
         action_row.addWidget(self.reset_provider_default_btn)
         action_row.addStretch()
@@ -113,19 +236,24 @@ class LLMConfigCard(CardWidget):
 
         self.status_label = CaptionLabel("")
         self.status_label.setAccessibleName("LLM validation status")
-        self.status_label.setStyleSheet("color: #666; padding: 4px 0;")
+        self.status_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
         layout.addWidget(self.status_label)
 
-        # 说明文本
         description_label = CaptionLabel(
-            "配置LLM模型的连接参数。\n"
-            "供应商通过 LiteLLM 直接路由；OpenAI-compatible 可填写任意兼容模型和 Base URL。"
+            "配置大语言模型连接参数。支持 LiteLLM 标准路由；OpenAI-compatible 可无缝桥接本地模型或私有服务。"
         )
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+        self.description_label = description_label
         layout.addWidget(description_label)
 
+    def update_theme(self):
+        p = get_palette()
+        for lbl in getattr(self, "_field_labels", []):
+            lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.BODY_SM}px;")
+        self.description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+        self._on_provider_changed(self.provider_combo.currentIndex())
+
     def getConfig(self) -> dict:
-        """获取配置"""
         provider = self._provider_values[self.provider_combo.currentIndex()]
         return {
             "provider": provider,
@@ -139,7 +267,6 @@ class LLMConfigCard(CardWidget):
         }
 
     def setConfig(self, config: dict):
-        """设置配置"""
         provider = str(config.get("provider", "openai_compatible"))
         if provider in self._provider_values:
             self.provider_combo.setCurrentIndex(self._provider_values.index(provider))
@@ -159,6 +286,7 @@ class LLMConfigCard(CardWidget):
     def _on_provider_changed(self, index: int) -> None:
         if index < 0 or index >= len(self._provider_values):
             return
+        p = get_palette()
         spec = provider_spec(self._provider_values[index])
         self.api_base_edit.setPlaceholderText(
             spec.default_api_base or "https://your-openai-compatible-host/v1"
@@ -168,13 +296,14 @@ class LLMConfigCard(CardWidget):
         )
         if spec.requires_api_base:
             self.status_label.setText("OpenAI-compatible 必须填写 Base URL")
+            self.status_label.setStyleSheet(f"color: {p.warning};")
         elif spec.default_api_base:
             self.status_label.setText(f"默认端点：{spec.default_api_base}（可填写自定义覆盖）")
+            self.status_label.setStyleSheet(f"color: {p.info};")
         else:
             self.status_label.setText("")
 
     def reset_to_provider_default(self) -> None:
-        """Explicitly reset endpoint/model guidance without changing the key."""
         provider = self._provider_values[self.provider_combo.currentIndex()]
         spec = provider_spec(provider)
         self.api_base_edit.setText(spec.default_api_base)
@@ -218,62 +347,138 @@ def inspect_llm_draft(config_data: dict) -> dict:
     }
 
 
+class InstructionRow(QWidget):
+    """单条可编辑指令行"""
+
+    deleted = pyqtSignal(QWidget)
+
+    def __init__(self, index: int, text: str = "", parent=None):
+        super().__init__(parent)
+        self.setupUI(index, text)
+
+    def setupUI(self, index: int, text: str):
+        p = get_palette()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(Spacing.XS)
+
+        self.idx_label = CaptionLabel(f"#{index}")
+        self.idx_label.setFixedWidth(28)
+        self.idx_label.setStyleSheet(f"color: {p.text_secondary}; font-weight: 600;")
+
+        self.edit = LineEdit()
+        self.edit.setText(text)
+        self.edit.setFixedHeight(32)
+        self.edit.setPlaceholderText("输入行为规范指令...")
+
+        self.del_btn = ToolButton(FIF.DELETE, self)
+        self.del_btn.setFixedSize(32, 32)
+        self.del_btn.clicked.connect(lambda: self.deleted.emit(self))
+
+        layout.addWidget(self.idx_label)
+        layout.addWidget(self.edit, 1)
+        layout.addWidget(self.del_btn)
+
+    def text(self) -> str:
+        return self.edit.text().strip()
+
+    def set_index(self, index: int):
+        self.idx_label.setText(f"#{index}")
+
+    def update_theme(self):
+        p = get_palette()
+        self.idx_label.setStyleSheet(f"color: {p.text_secondary}; font-weight: 600;")
+
+
 class PromptConfigCard(CardWidget):
-    """提示词配置卡片"""
+    """提示词配置卡片（可编辑条目列表）"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._rows: list[InstructionRow] = []
         self.setupUI()
 
     def setupUI(self):
-        """设置UI"""
+        p = get_palette()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(16)
+        layout.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
+        layout.setSpacing(Spacing.MD)
 
-        # 卡片标题
-        title_label = StrongBodyLabel("AI提示词配置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label = StrongBodyLabel("AI 提示词与行为规范")
+        title_label.setFont(QFont("Microsoft YaHei UI", FontSize.SUBTITLE, FontWeight.SEMIBOLD))
         layout.addWidget(title_label)
 
-        # 表单布局
-        form_layout = QFormLayout()
-        form_layout.setSpacing(12)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        form_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
-
-        # 行为指令（用户唯一可配置的字段）
+        # 隐藏的 instructions_edit 文本框（兼容保留）
         self.instructions_edit = TextEdit()
-        self.instructions_edit.setPlaceholderText("输入行为指令，每行一条")
-        self.instructions_edit.setMaximumHeight(200)
-        form_layout.addRow("行为指令:", self.instructions_edit)
+        self.instructions_edit.setVisible(False)
+        layout.addWidget(self.instructions_edit)
 
-        layout.addLayout(form_layout)
+        # 条目容器
+        self.rows_container = QWidget()
+        self.rows_layout = QVBoxLayout(self.rows_container)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(Spacing.XS)
+        layout.addWidget(self.rows_container)
 
-        # 说明文本
+        # 底部操作行
+        btn_row = QHBoxLayout()
+        self.add_instruction_btn = PushButton("添加一条行为规范", self)
+        self.add_instruction_btn.setIcon(FIF.ADD)
+        self.add_instruction_btn.setFixedHeight(30)
+        self.add_instruction_btn.clicked.connect(lambda: self.add_row(""))
+        btn_row.addWidget(self.add_instruction_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
         description_label = CaptionLabel(
-            "配置AI助手的行为指令。\n"
-            "角色描述和工具说明由系统自动管理，无需手动配置。"
+            "定义客服机器人的应答守则与业务规范。角色身份与工具调用指令由系统引擎全自动注入。"
         )
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+        self.description_label = description_label
         layout.addWidget(description_label)
 
-    def getConfig(self) -> dict:
-        """获取配置"""
-        return {
-            "instructions": [
-                line.strip() for line in self.instructions_edit.toPlainText().splitlines() if line.strip()
-            ]
-        }
+    def update_theme(self):
+        p = get_palette()
+        self.description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
 
-    def setConfig(self, config: dict):
-        """设置配置"""
-        instructions = config.get("instructions", [])
-        if isinstance(instructions, list):
-            self.instructions_edit.setPlainText("\n".join(instructions))
-        elif isinstance(instructions, str):
-            self.instructions_edit.setPlainText(instructions)
+    def add_row(self, text: str = ""):
+        idx = len(self._rows) + 1
+        row = InstructionRow(idx, text, self.rows_container)
+        row.deleted.connect(self._remove_row)
+        self._rows.append(row)
+        self.rows_layout.addWidget(row)
+
+    def _remove_row(self, row: InstructionRow):
+        if row in self._rows:
+            self._rows.remove(row)
+            self.rows_layout.removeWidget(row)
+            row.deleteLater()
+            for i, r in enumerate(self._rows, 1):
+                r.set_index(i)
+
+    def clear_rows(self):
+        for r in list(self._rows):
+            self.rows_layout.removeWidget(r)
+            r.deleteLater()
+        self._rows.clear()
+
+    def getConfig(self) -> dict:
+        items = [r.text() for r in self._rows if r.text()]
+        if not items and self.instructions_edit.toPlainText().strip():
+            items = [line.strip() for line in self.instructions_edit.toPlainText().splitlines() if line.strip()]
+        return {"instructions": items}
+
+    def setConfig(self, config_dict: dict):
+        self.clear_rows()
+        instructions = config_dict.get("instructions", [])
+        if isinstance(instructions, str):
+            instructions = [line.strip() for line in instructions.splitlines() if line.strip()]
+        elif not isinstance(instructions, list):
+            instructions = []
+
+        self.instructions_edit.setPlainText("\n".join(instructions))
+        for line in instructions:
+            self.add_row(line)
 
 
 class BusinessHoursCard(CardWidget):
@@ -284,68 +489,83 @@ class BusinessHoursCard(CardWidget):
         self.setupUI()
 
     def setupUI(self):
-        """设置UI"""
+        p = get_palette()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(16)
+        layout.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
+        layout.setSpacing(Spacing.MD)
 
-        # 卡片标题
-        title_label = StrongBodyLabel("业务时间设置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label = StrongBodyLabel("客服营业时间")
+        title_label.setFont(QFont("Microsoft YaHei UI", FontSize.SUBTITLE, FontWeight.SEMIBOLD))
         layout.addWidget(title_label)
 
-        # 表单布局
-        form_layout = QFormLayout()
-        form_layout.setSpacing(12)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        form_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
+        pickers_row = QHBoxLayout()
+        pickers_row.setSpacing(Spacing.LG)
 
         # 开始时间
+        start_box = QWidget()
+        start_layout = QVBoxLayout(start_box)
+        start_layout.setContentsMargins(0, 0, 0, 0)
+        start_layout.setSpacing(Spacing.XXS)
+        start_lbl = CaptionLabel("每日开始接待时间:")
+        start_lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.BODY_SM}px;")
+        self.start_lbl = start_lbl
         self.start_time_picker = TimePicker()
-        self.start_time_picker.setTime(QTime(8, 0))  # 默认8:00
-        form_layout.addRow("开始时间:", self.start_time_picker)
+        self.start_time_picker.setTime(QTime(8, 0))
+        start_layout.addWidget(start_lbl)
+        start_layout.addWidget(self.start_time_picker)
 
         # 结束时间
+        end_box = QWidget()
+        end_layout = QVBoxLayout(end_box)
+        end_layout.setContentsMargins(0, 0, 0, 0)
+        end_layout.setSpacing(Spacing.XXS)
+        end_lbl = CaptionLabel("每日停止接待时间:")
+        end_lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.BODY_SM}px;")
+        self.end_lbl = end_lbl
         self.end_time_picker = TimePicker()
-        self.end_time_picker.setTime(QTime(23, 0))  # 默认23:00
-        form_layout.addRow("结束时间:", self.end_time_picker)
+        self.end_time_picker.setTime(QTime(23, 0))
+        end_layout.addWidget(end_lbl)
+        end_layout.addWidget(self.end_time_picker)
 
-        layout.addLayout(form_layout)
+        pickers_row.addWidget(start_box)
+        pickers_row.addWidget(end_box)
+        pickers_row.addStretch()
+        layout.addLayout(pickers_row)
 
-        # 说明文本
         description_label = CaptionLabel(
-            "设置AI客服的工作时间。在工作时间内，系统将自动响应客户消息。\n"
-            "在非工作时间，系统将不会自动回复。"
+            "设定机器人自动回复的生效时段。营业时间内收到客户咨询将自动响应；休市时段不触发自动应答。"
         )
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+        self.description_label = description_label
         layout.addWidget(description_label)
 
+    def update_theme(self):
+        p = get_palette()
+        self.start_lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.BODY_SM}px;")
+        self.end_lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.BODY_SM}px;")
+        self.description_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+
     def getConfig(self) -> dict:
-        """获取配置"""
+        start_str = self.start_time_picker.getTime().toString("HH:mm")
+        end_str = self.end_time_picker.getTime().toString("HH:mm")
         return {
             "businessHours": {
-                "start": self.start_time_picker.getTime().toString("HH:mm"),
-                "end": self.end_time_picker.getTime().toString("HH:mm")
+                "start": start_str,
+                "end": end_str
             },
             "business_hours": {
-                "start": self.start_time_picker.getTime().toString("HH:mm"),
-                "end": self.end_time_picker.getTime().toString("HH:mm")
+                "start": start_str,
+                "end": end_str
             }
         }
 
-    def setConfig(self, config: dict):
-        """设置配置"""
-        # 支持新旧配置格式
-        business_hours = config.get("businessHours", config.get("business_hours", {}))
-
-        # 解析开始时间
+    def setConfig(self, config_dict: dict):
+        business_hours = config_dict.get("businessHours", config_dict.get("business_hours", {}))
         start_time_str = business_hours.get("start", "08:00")
         start_time = QTime.fromString(start_time_str, "HH:mm")
         if start_time.isValid():
             self.start_time_picker.setTime(start_time)
 
-        # 解析结束时间
         end_time_str = business_hours.get("end", "23:00")
         end_time = QTime.fromString(end_time_str, "HH:mm")
         if end_time.isValid():
@@ -360,130 +580,88 @@ class SettingUI(QFrame):
         self.logger = get_logger("SettingUI")
         self.setupUI()
         self.loadConfig()
-
-        # 设置对象名
         self.setObjectName("设置")
 
     def setupUI(self):
         """设置主界面UI"""
-        # 主布局
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(30, 30, 30, 30)
-        main_layout.setSpacing(25)
+        main_layout.setContentsMargins(Spacing.XL, Spacing.XL, Spacing.XL, Spacing.XL)
+        main_layout.setSpacing(Spacing.MD)
 
-        # 创建头部区域
-        header_widget = self.createHeaderWidget()
+        # 统一 PageHeader
+        self.header = PageHeader(
+            title="系统设置",
+            subtitle="统一管理 AI 模型连接、行为指令、工作时间与界面外观",
+            parent=self,
+        )
 
-        # 创建内容区域
-        content_widget = self.createContentWidget()
-
-        # 连接按钮信号
-        self.save_btn.clicked.connect(self.onSaveConfig)
-        self.reset_btn.clicked.connect(self.onResetConfig)
-
-        # 添加到主布局
-        main_layout.addWidget(header_widget)
-        main_layout.addWidget(content_widget, 1)
-
-    def createHeaderWidget(self):
-        """创建头部区域"""
-        header_widget = QWidget()
-        header_layout = QHBoxLayout(header_widget)
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(20)
-
-        # 标题
-        title_label = SubtitleLabel("系统设置")
-        title_label.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.Bold))
-
-        # 描述
-        description_label = CaptionLabel("配置AI客服的基本参数和工作时间")
-        description_label.setStyleSheet("color: #666;")
-
-        # 左侧标题区域
-        title_area = QWidget()
-        title_layout = QVBoxLayout(title_area)
-        title_layout.setContentsMargins(0, 0, 0, 0)
-        title_layout.setSpacing(5)
-        title_layout.addWidget(title_label)
-        title_layout.addWidget(description_label)
-
-        # 按钮区域
-        buttons_widget = QWidget()
-        buttons_layout = QHBoxLayout(buttons_widget)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setSpacing(10)
-
-        # 重置按钮
-        self.reset_btn = PushButton("重置")
+        self.reset_btn = PushButton("重置", self)
         self.reset_btn.setIcon(FIF.UPDATE)
-        self.reset_btn.setFixedSize(80, 40)
+        self.reset_btn.setFixedHeight(32)
 
-        # 保存按钮
-        self.save_btn = PrimaryPushButton("保存")
+        self.save_btn = PrimaryPushButton("保存设置", self)
         self.save_btn.setIcon(FIF.SAVE)
-        self.save_btn.setFixedSize(100, 40)
+        self.save_btn.setFixedHeight(32)
 
-        buttons_layout.addWidget(self.reset_btn)
-        buttons_layout.addWidget(self.save_btn)
+        self.header.add_action_widget(self.reset_btn)
+        self.header.add_action_widget(self.save_btn)
 
-        # 添加到头部布局
-        header_layout.addWidget(title_area)
-        header_layout.addStretch()
-        header_layout.addWidget(buttons_widget)
+        # 滚动内容区
+        self.scroll_area = ScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll_area.setStyleSheet(get_scroll_area_qss())
 
-        return header_widget
+        content_wrapper = QWidget()
+        wrapper_layout = QHBoxLayout(content_wrapper)
+        wrapper_layout.setContentsMargins(0, 0, Spacing.XS, 0)
+        wrapper_layout.setSpacing(0)
 
-    def createContentWidget(self):
-        """创建内容区域"""
-        # 滚动区域
-        scroll_area = ScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-
-        # 去除边框
-        scroll_area.setStyleSheet("""
-            ScrollArea {
-                border: none;
-                background-color: transparent;
-            }
-        """)
-
-        # 内容容器
         content_container = QWidget()
+        content_container.setMaximumWidth(1120)
         content_layout = QVBoxLayout(content_container)
-        content_layout.setSpacing(20)
-        content_layout.setContentsMargins(20, 20, 20, 20)
+        content_layout.setSpacing(Spacing.MD)
+        content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        # 创建配置卡片
-        self.llm_config_card = LLMConfigCard()
-        self.prompt_config_card = PromptConfigCard()
-        self.business_hours_card = BusinessHoursCard()
+        # 4 大卡片分组
+        self.appearance_card = AppearanceCard(content_container)
+        self.llm_config_card = LLMConfigCard(content_container)
+        self.prompt_config_card = PromptConfigCard(content_container)
+        self.business_hours_card = BusinessHoursCard(content_container)
 
-        # 添加到布局
+        content_layout.addWidget(self.appearance_card)
         content_layout.addWidget(self.llm_config_card)
         content_layout.addWidget(self.prompt_config_card)
         content_layout.addWidget(self.business_hours_card)
         content_layout.addStretch()
 
-        # 设置容器样式
-        content_container.setStyleSheet("""
-            QWidget {
-                background-color: transparent;
-                border: none;
-            }
-        """)
+        wrapper_layout.addWidget(content_container, 1)
+        wrapper_layout.addStretch()
 
-        scroll_area.setWidget(content_container)
+        content_wrapper.setStyleSheet("background: transparent; border: none;")
+        content_container.setStyleSheet("background: transparent; border: none;")
+        self.scroll_area.setWidget(content_wrapper)
 
-        return scroll_area
+        main_layout.addWidget(self.header)
+        main_layout.addWidget(self.scroll_area, 1)
+
+        self.save_btn.clicked.connect(self.onSaveConfig)
+        self.reset_btn.clicked.connect(self.onResetConfig)
+
+    def update_theme(self):
+        self.scroll_area.setStyleSheet(get_scroll_area_qss())
+
+    def createHeaderWidget(self):
+        return self.header
+
+    def createContentWidget(self):
+        return self.scroll_area
 
     def loadConfig(self):
         """从config模块加载配置"""
         try:
-            # 从配置模块获取各个配置项
             loaded_config = {
                 "llm": {
                     "provider": config.get("llm.provider", "openai_compatible"),
@@ -504,7 +682,6 @@ class SettingUI(QFrame):
                 }
             }
 
-            # 验证并设置配置
             self._validateAndSetConfig(loaded_config)
             self.logger.info("配置加载成功")
 
@@ -514,16 +691,11 @@ class SettingUI(QFrame):
             self._loadDefaultConfig()
 
     def _loadDefaultConfig(self):
-        """加载默认配置"""
-        # 使用 config_base 作为基础配置
         default_config = config_base.copy()
-
         self._validateAndSetConfig(default_config)
         self.logger.info("已加载默认配置")
 
     def _validateAndSetConfig(self, config_data):
-        """验证并设置配置"""
-        # 确保必要的字段存在
         validated_config = {
             "llm": config_data.get("llm", {
                 "provider": "openai_compatible",
@@ -541,7 +713,6 @@ class SettingUI(QFrame):
             "business_hours": config_data.get("business_hours", {"start": "08:00", "end": "23:00"})
         }
 
-        # 验证business_hours格式
         business_hours = validated_config["business_hours"]
         if not isinstance(business_hours, dict):
             business_hours = {"start": "08:00", "end": "23:00"}
@@ -552,13 +723,9 @@ class SettingUI(QFrame):
         if "end" not in business_hours:
             business_hours["end"] = "23:00"
 
-        # 设置到界面
         self.llm_config_card.setConfig(validated_config["llm"])
         self.prompt_config_card.setConfig(validated_config["prompt"])
-
-        # 处理业务时间配置
-        business_hours_config = validated_config["business_hours"]
-        self.business_hours_card.setConfig({"business_hours": business_hours_config})
+        self.business_hours_card.setConfig({"business_hours": validated_config["business_hours"]})
 
     def _confirm_llm_profile(self, llm_config: dict, validation: dict) -> bool:
         if not validation["requires_confirmation"]:
@@ -611,15 +778,16 @@ class SettingUI(QFrame):
                 "tool_trust_confirmation": profile.tool_trust_confirmation,
             }
         )
+        p = get_palette()
         self.llm_config_card.status_label.setText(
             f"已验证：{profile.provider.value} / {profile.model_name}"
         )
+        self.llm_config_card.status_label.setStyleSheet(f"color: {p.success};")
         return llm_config
 
     def onSaveConfig(self):
-        """保存配置到config模块"""
+        """保存配置"""
         try:
-            # 获取各配置卡片的配置
             llm_config = self.llm_config_card.getConfig()
             llm_config = self._validate_llm_for_save(llm_config)
             if llm_config is None:
@@ -627,16 +795,13 @@ class SettingUI(QFrame):
             prompt_config = self.prompt_config_card.getConfig()
             business_config = self.business_hours_card.getConfig()
 
-            # 合并配置为新的结构
             new_config = {
                 "llm": llm_config,
                 "prompt": prompt_config,
                 "business_hours": business_config.get("businessHours", {"start": "08:00", "end": "23:00"}),
-                # 保持与旧配置的兼容性
                 "db_path": config.get("db_path") or "./temp/channel_shop.db"
             }
 
-            # 验证时间设置
             start_time = self.business_hours_card.start_time_picker.getTime()
             end_time = self.business_hours_card.end_time_picker.getTime()
 
@@ -644,19 +809,16 @@ class SettingUI(QFrame):
                 QMessageBox.warning(self, "时间设置错误", "开始时间和结束时间不能相同！")
                 return
 
-            # 使用config模块保存配置
             config.update(new_config, save=True)
-
             self.logger.info("配置保存成功")
 
-            # 显示成功消息
             InfoBar.success(
                 title="保存成功",
                 content="配置已保存；正在运行的账号将在下次停止并重新启动后使用新模型。",
                 orient=Qt.Orientation.Horizontal,
                 isClosable=True,
                 position=InfoBarPosition.TOP,
-                duration=2000,
+                duration=3000,
                 parent=self
             )
 
@@ -677,7 +839,6 @@ class SettingUI(QFrame):
 
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                # 使用config模块重新加载配置文件
                 config.reload()
                 self.loadConfig()
                 self.logger.info("配置已重置")
@@ -696,3 +857,7 @@ class SettingUI(QFrame):
                 QMessageBox.critical(self, "重置失败", "重置配置失败，请检查配置文件后重试")
 
 
+__all__ = [
+    'LLMConfigCard', 'PromptConfigCard', 'BusinessHoursCard',
+    'AppearanceCard', 'SettingUI', 'inspect_llm_draft', 'InstructionRow'
+]

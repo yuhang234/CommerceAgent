@@ -1,11 +1,19 @@
 # 自动回复主界面模块
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QFrame, QWidget, QMessageBox
+from PyQt6.QtWidgets import QFrame, QWidget, QMessageBox, QVBoxLayout, QHBoxLayout
 from PyQt6.QtGui import QFont
-from qfluentwidgets import (SubtitleLabel, CaptionLabel, PushButton, PrimaryPushButton,
-                            ScrollArea, FluentIcon as FIF)
+from qfluentwidgets import (
+    SubtitleLabel, CaptionLabel, PushButton, PrimaryPushButton,
+    ScrollArea, FluentIcon as FIF, InfoBar, InfoBarPosition,
+    SearchLineEdit, ComboBox,
+)
 from utils.logger_loguru import get_logger
 from service.account_service import account_service
+from ui.theme import (
+    get_palette, Radius, Spacing, FontSize, FontWeight,
+    get_scroll_area_qss, get_toolbar_card_qss,
+)
+from ui.components import PageHeader, OverviewStrip, EmptyStateWidget
 from .card import AutoReplyCard
 from .manager import auto_reply_manager
 from .threads import SetStatusThread
@@ -24,11 +32,11 @@ class AutoReplyUI(QFrame):
         self.setupUI()
         QTimer.singleShot(300, self._maybeLoadOnShow)
 
-        self.stats_timer = QTimer()
+        self.stats_timer = QTimer(self)
         self.stats_timer.timeout.connect(self.updateStats)
         self.stats_timer.start(5000)
 
-        self.sync_timer = QTimer()
+        self.sync_timer = QTimer(self)
         self.sync_timer.timeout.connect(self._sync_auto_reply_status)
         self.sync_timer.start(10000)
 
@@ -46,7 +54,12 @@ class AutoReplyUI(QFrame):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._maybeLoadOnShow()
+        if not self._loaded_once:
+            self._loaded_once = True
+            self.loadAccountsFromDB()
+        else:
+            # 返回页面时轻量刷新 DB，保证账号管理页的增删改及时可见
+            QTimer.singleShot(50, self.loadAccountsFromDB)
 
     def _maybeLoadOnShow(self):
         if not self._loaded_once and self.isVisible():
@@ -55,141 +68,222 @@ class AutoReplyUI(QFrame):
 
     def setupUI(self):
         """设置主界面UI"""
-        from PyQt6.QtWidgets import QVBoxLayout, QHBoxLayout
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(30, 30, 30, 30)
-        main_layout.setSpacing(25)
+        main_layout.setContentsMargins(Spacing.XL, Spacing.XL, Spacing.XL, Spacing.XL)
+        main_layout.setSpacing(Spacing.MD)
 
-        header_widget = self.createHeaderWidget()
-        content_widget = self.createContentWidget()
+        # 统一 PageHeader
+        self.header = PageHeader(
+            title="自动回复",
+            subtitle="统一监控与调度各店铺客服机器人的自动应答服务",
+            parent=self,
+        )
 
+        # 操作按钮
+        self.refresh_btn = PushButton("刷新", self)
+        self.refresh_btn.setIcon(FIF.UPDATE)
+        self.refresh_btn.setFixedHeight(32)
+
+        self.start_all_btn = PrimaryPushButton("开始所有", self)
+        self.start_all_btn.setIcon(FIF.PLAY)
+        self.start_all_btn.setFixedHeight(32)
+
+        self.stop_all_btn = PushButton("停止所有", self)
+        self.stop_all_btn.setIcon(FIF.CANCEL)
+        self.stop_all_btn.setFixedHeight(32)
+
+        self.header.add_action_widget(self.refresh_btn)
+        self.header.add_action_widget(self.start_all_btn)
+        self.header.add_action_widget(self.stop_all_btn)
+
+        # 概览统计条 (4 个指标)
+        self.overview_strip = OverviewStrip(parent=self)
+        self.overview_strip.add_stat("总账号数", "0", "text_primary", icon=FIF.PEOPLE)
+        self.overview_strip.add_stat("在线账号", "0", "success", icon=FIF.ACCEPT)
+        self.overview_strip.add_stat("运行中", "0", "accent", icon=FIF.ROBOT)
+        self.overview_strip.add_stat("离线/休息", "0", "warning", icon=FIF.PAUSE)
+
+        # 搜索与状态筛选栏（仅在有账号时显示）
+        self.filter_bar = QFrame(self)
+        self.filter_bar.setObjectName("ToolbarCard")
+        self.filter_bar.setStyleSheet(get_toolbar_card_qss())
+        filter_layout = QHBoxLayout(self.filter_bar)
+        filter_layout.setContentsMargins(Spacing.MD, Spacing.XS, Spacing.MD, Spacing.XS)
+        filter_layout.setSpacing(Spacing.SM)
+
+        self.search_edit = SearchLineEdit(self.filter_bar)
+        self.search_edit.setPlaceholderText("搜索店铺名称、店铺ID或账号...")
+        self.search_edit.setFixedHeight(32)
+        self.search_edit.setMinimumWidth(240)
+        self.search_edit.textChanged.connect(lambda _: self.refreshAccountList())
+
+        self.status_filter = ComboBox(self.filter_bar)
+        self.status_filter.addItems(["全部状态", "运行中", "在线", "离线/休息", "未验证"])
+        self.status_filter.setFixedWidth(130)
+        self.status_filter.setFixedHeight(32)
+        self.status_filter.currentIndexChanged.connect(lambda _: self.refreshAccountList())
+
+        self.filter_count_label = CaptionLabel("", self.filter_bar)
+        filter_layout.addWidget(self.search_edit)
+        filter_layout.addWidget(self.status_filter)
+        filter_layout.addStretch()
+        filter_layout.addWidget(self.filter_count_label)
+        self.filter_bar.setVisible(False)
+
+        # 兼容性统计标签（保留原公开属性，避免外部直接访问抛 AttributeError）
+        self.stats_label = CaptionLabel("共 0 个账号", self)
+        self.stats_label.setVisible(False)
+        self.running_stats_label = CaptionLabel("运行中: 0 个", self)
+        self.running_stats_label.setVisible(False)
+
+        # 账号卡片滚动区域
+        self.scroll_area = ScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll_area.setStyleSheet(get_scroll_area_qss())
+
+        self.accounts_container = QWidget()
+        self.accounts_layout = QVBoxLayout(self.accounts_container)
+        self.accounts_layout.setSpacing(Spacing.SM)
+        self.accounts_layout.setContentsMargins(0, 0, 0, 0)
+        self.accounts_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.accounts_container.setStyleSheet("background: transparent; border: none;")
+        self.scroll_area.setWidget(self.accounts_container)
+
+        # 空状态占位
+        self.empty_state = EmptyStateWidget(
+            icon=FIF.PEOPLE,
+            title="暂无店铺账号",
+            description="当前尚未添加任何店铺账号，请先添加账号并验证登录状态。",
+            button_text="前往账号管理",
+            on_button_click=self._navigate_to_user_manager,
+            parent=self,
+        )
+        self.empty_state.setVisible(False)
+
+        main_layout.addWidget(self.header)
+        main_layout.addWidget(self.overview_strip)
+        main_layout.addWidget(self.filter_bar)
+        main_layout.addWidget(self.empty_state, 1)
+        main_layout.addWidget(self.scroll_area, 1)
+
+        # 连接按钮信号
         self.refresh_btn.clicked.connect(self.reloadAccounts)
         self.start_all_btn.clicked.connect(self.onStartAllAutoReply)
         self.stop_all_btn.clicked.connect(self.stopAllAutoReply)
 
-        main_layout.addWidget(header_widget)
-        main_layout.addWidget(content_widget, 1)
         self.setObjectName("自动回复")
 
-    def createHeaderWidget(self):
-        """创建头部区域"""
-        from PyQt6.QtWidgets import QVBoxLayout, QHBoxLayout
-        header_widget = QWidget()
-        header_layout = QHBoxLayout(header_widget)
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(20)
-
-        title_label = SubtitleLabel("自动回复管理")
-        self.stats_label = CaptionLabel("共 0 个账号")
-        self.running_stats_label = CaptionLabel("运行中: 0 个")
-        self.running_stats_label.setStyleSheet("color: #28a745; font-weight: bold;")
-
-        title_area = QWidget()
-        title_layout = QVBoxLayout(title_area)
-        title_layout.setContentsMargins(0, 0, 0, 0)
-        title_layout.setSpacing(5)
-        title_layout.addWidget(title_label)
-        title_layout.addWidget(self.stats_label)
-        title_layout.addWidget(self.running_stats_label)
-
-        self.refresh_btn = PushButton("刷新")
-        self.refresh_btn.setIcon(FIF.UPDATE)
-        self.refresh_btn.setFixedSize(80, 40)
-
-        self.start_all_btn = PrimaryPushButton("开始所有")
-        self.start_all_btn.setIcon(FIF.PLAY_SOLID)
-        self.start_all_btn.setFixedSize(120, 40)
-
-        self.stop_all_btn = PushButton("停止所有")
-        self.stop_all_btn.setIcon(FIF.CANCEL)
-        self.stop_all_btn.setFixedSize(120, 40)
-
-        buttons_widget = QWidget()
-        buttons_layout = QHBoxLayout(buttons_widget)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setSpacing(10)
-        buttons_layout.addWidget(self.refresh_btn)
-        buttons_layout.addWidget(self.start_all_btn)
-        buttons_layout.addWidget(self.stop_all_btn)
-
-        header_layout.addWidget(title_area)
-        header_layout.addStretch()
-        header_layout.addWidget(buttons_widget)
-
-        return header_widget
-
-    def createContentWidget(self):
-        """创建内容区域"""
-        from PyQt6.QtWidgets import QVBoxLayout
-        content_widget = QWidget()
-        content_layout = QVBoxLayout(content_widget)
-        content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(0)
-        content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        self.scroll_area = ScrollArea()
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.scroll_area.setStyleSheet("""
-            ScrollArea {
-                border: none;
-                background-color: transparent;
-            }
-        """)
-
-        self.accounts_container = QWidget()
-        self.accounts_layout = QVBoxLayout(self.accounts_container)
-        self.accounts_layout.setSpacing(15)
-        self.accounts_layout.setContentsMargins(20, 20, 20, 20)
-        self.accounts_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        self.accounts_container.setStyleSheet("""
-            QWidget {
-                background-color: transparent;
-                border: none;
-            }
-        """)
-
-        self.scroll_area.setWidget(self.accounts_container)
-        content_layout.addWidget(self.scroll_area)
-
-        return content_widget
+    def _navigate_to_user_manager(self):
+        """跳转至账号管理页面"""
+        try:
+            win = self.window()
+            if hasattr(win, 'user_manager_view') and win.user_manager_view:
+                win.switchTo(win.user_manager_view)
+        except Exception as e:
+            self.logger.warning(f"导航至账号管理失败: {e}")
 
     def loadAccountsFromDB(self):
         """从数据库加载账号数据"""
         try:
             self.accounts_data.clear()
-
-            # 使用批量查询一次性获取所有账号数据，减少N+1查询
             all_accounts = account_service.get_all_accounts_with_details()
             self.accounts_data.extend(all_accounts)
-
             self.refreshAccountList()
-
         except Exception as e:
             self.logger.error(f"加载账号数据失败: error_type={type(e).__name__}")
+
+    def _filtered_accounts(self):
+        query = self.search_edit.text().strip().lower() if hasattr(self, "search_edit") else ""
+        mode = self.status_filter.currentText() if hasattr(self, "status_filter") else "全部状态"
+        items = []
+        for acc in self.accounts_data:
+            if query:
+                hay = f"{acc.get('shop_name', '')} {acc.get('shop_id', '')} {acc.get('username', '')}".lower()
+                if query not in hay:
+                    continue
+            status_val = acc.get("status")
+            running = auto_reply_manager.is_running(acc)
+            if mode == "运行中" and not running:
+                continue
+            elif mode == "在线" and status_val != 1:
+                continue
+            elif mode == "离线/休息" and status_val not in (0, 3):
+                continue
+            elif mode == "未验证" and status_val is not None:
+                continue
+            items.append(acc)
+        return items
 
     def refreshAccountList(self):
         """刷新账号列表"""
         self.clearAccountList()
 
-        for account_data in self.accounts_data:
-            account_card = AutoReplyCard(account_data)
+        has_accounts = len(self.accounts_data) > 0
+        self.filter_bar.setVisible(has_accounts)
+        filtered = self._filtered_accounts() if has_accounts else []
+        self.filter_count_label.setText(f"显示 {len(filtered)} / {len(self.accounts_data)} 个账号")
 
-            account_card.online_clicked.connect(self.onAccountOnline)
-            account_card.offline_clicked.connect(self.onAccountOffline)
-            account_card.auto_reply_clicked.connect(self.onAutoReplyToggle)
+        if not has_accounts:
+            self.empty_state.title_label.setText("暂无店铺账号")
+            if hasattr(self.empty_state, "desc_label"):
+                self.empty_state.desc_label.setText("当前尚未添加任何店铺账号，请先添加账号并验证登录状态。")
+            if hasattr(self.empty_state, "action_btn"):
+                self.empty_state.action_btn.setVisible(True)
+            self.empty_state.setVisible(True)
+            self.scroll_area.setVisible(False)
+        elif not filtered:
+            self.empty_state.title_label.setText("未找到匹配账号")
+            if hasattr(self.empty_state, "desc_label"):
+                self.empty_state.desc_label.setText("请尝试调整搜索词或状态筛选条件。")
+            if hasattr(self.empty_state, "action_btn"):
+                self.empty_state.action_btn.setVisible(False)
+            self.empty_state.setVisible(True)
+            self.scroll_area.setVisible(False)
+        else:
+            self.empty_state.setVisible(False)
+            self.scroll_area.setVisible(True)
+            conn_map = self._load_connection_statuses()
+            for account_data in filtered:
+                account_card = AutoReplyCard(account_data)
 
-            is_running = auto_reply_manager.is_running(account_data)
-            self.logger.debug(f"账号 {account_data['username']} 状态检查: running={is_running}")
-            account_card.setAutoReplyStatus(is_running)
+                account_card.online_clicked.connect(self.onAccountOnline)
+                account_card.offline_clicked.connect(self.onAccountOffline)
+                account_card.auto_reply_clicked.connect(self.onAutoReplyToggle)
 
-            self.accounts_layout.addWidget(account_card)
+                is_running = auto_reply_manager.is_running(account_data)
+                self.logger.debug(f"账号 {account_data['username']} 状态检查: running={is_running}")
+                account_card.setAutoReplyStatus(is_running)
+                if is_running:
+                    conn_key = f"{account_data.get('shop_id', '')}_{account_data.get('user_id', '')}"
+                    conn = conn_map.get(conn_key)
+                    if conn is not None:
+                        account_card.setConnectionState(conn.state.value, conn.last_error)
 
-        self.accounts_layout.addStretch()
+                self.accounts_layout.addWidget(account_card)
+
+            self.accounts_layout.addStretch()
+
         self.updateStats()
         QTimer.singleShot(2000, self._sync_auto_reply_status)
+
+    @staticmethod
+    def _load_connection_statuses() -> dict:
+        try:
+            from core.di_container import container
+            from core.connection_status import ConnectionStatusManager
+            mgr = container.get(ConnectionStatusManager)
+            return {f"{s.shop_id}_{s.user_id}": s for s in mgr.get_all_status()}
+        except Exception:
+            return {}
+
+    def update_theme(self):
+        p = get_palette()
+        self.filter_bar.setStyleSheet(get_toolbar_card_qss())
+        self.filter_count_label.setStyleSheet(f"color: {p.text_secondary}; font-size: {FontSize.CAPTION}px;")
+        self.scroll_area.setStyleSheet(get_scroll_area_qss())
 
     def clearAccountList(self):
         """清空账号列表"""
@@ -200,15 +294,24 @@ class AutoReplyUI(QFrame):
 
     def updateStats(self):
         """更新统计信息"""
-        count = len(self.accounts_data)
-        running_count = auto_reply_manager.get_running_count()
-        self.stats_label.setText(f"共 {count} 个账号")
-        self.running_stats_label.setText(f"运行中: {running_count} 个")
+        total = len(self.accounts_data)
+        running = auto_reply_manager.get_running_count()
+        online = sum(1 for acc in self.accounts_data if acc.get("status") == 1)
+        other = total - online
+
+        self.overview_strip.set_stat_value("总账号数", str(total))
+        self.overview_strip.set_stat_value("在线账号", str(online))
+        self.overview_strip.set_stat_value("运行中", str(running))
+        self.overview_strip.set_stat_value("离线/休息", str(other))
+
+        self.stats_label.setText(f"共 {total} 个账号")
+        self.running_stats_label.setText(f"运行中: {running} 个")
 
     def _sync_auto_reply_status(self):
         """同步自动回复状态"""
         try:
             updated_count = 0
+            conn_map = self._load_connection_statuses()
 
             for i in range(self.accounts_layout.count() - 1):
                 widget = self.accounts_layout.itemAt(i).widget()
@@ -231,6 +334,12 @@ class AutoReplyUI(QFrame):
                         widget.setAutoReplyStatus(is_running)
                         updated_count += 1
 
+                    if is_running:
+                        conn_key = f"{widget.account_data.get('shop_id', '')}_{widget.account_data.get('user_id', '')}"
+                        conn = conn_map.get(conn_key)
+                        if conn is not None:
+                            widget.setConnectionState(conn.state.value, conn.last_error)
+
             if updated_count > 0:
                 self.logger.info(f"状态同步完成，更新了 {updated_count} 个账号的状态")
                 self.updateStats()
@@ -241,10 +350,7 @@ class AutoReplyUI(QFrame):
         self._check_relogin_failures()
 
     def _check_relogin_failures(self):
-        """检查运行中账号的 Cookie 重登失败状态，提示用户手动重登。
-
-        由 10 秒定时器调用；同一账号的同一错误只提示一次（去重）。
-        """
+        """检查运行中账号的 Cookie 重登失败状态，提示用户手动重登。"""
         try:
             from core.di_container import container
             from core.connection_status import ConnectionStatusManager, ConnectionState
@@ -289,6 +395,13 @@ class AutoReplyUI(QFrame):
     def reloadAccounts(self):
         """重新加载账号"""
         self.loadAccountsFromDB()
+        InfoBar.success(
+            title="刷新成功",
+            content="已重新加载账号与运行状态",
+            position=InfoBarPosition.TOP,
+            duration=2000,
+            parent=self,
+        )
 
     def onStartAllAutoReply(self):
         """开始所有符合条件的账号的自动回复"""
@@ -420,6 +533,13 @@ class AutoReplyUI(QFrame):
 
             status_text = "在线" if new_status == 1 else "离线"
             self.logger.info(f"账号 '{account_data['username']}' 已成功设置为{status_text}状态")
+            InfoBar.success(
+                title="设置成功",
+                content=f"账号「{account_data['username']}」已切换为{status_text}状态",
+                position=InfoBarPosition.TOP,
+                duration=2000,
+                parent=self,
+            )
 
         except Exception as e:
             self.logger.error(f"处理状态设置成功回调失败: error_type={type(e).__name__}")
@@ -447,7 +567,6 @@ class AutoReplyUI(QFrame):
                 return
 
             current_status = auto_reply_manager.is_running(account_data)
-
             if current_status:
                 self._stop_auto_reply(account_data, account_card)
             else:
@@ -473,6 +592,13 @@ class AutoReplyUI(QFrame):
                 account_card.setAutoReplyStatus(True)
                 self.logger.info(f"账号 '{account_data['username']}' 自动回复启动成功")
                 self._connect_auto_reply_signals(account_data)
+                InfoBar.success(
+                    title="启动成功",
+                    content=f"账号「{account_data['username']}」已启动自动回复",
+                    position=InfoBarPosition.TOP,
+                    duration=2000,
+                    parent=self,
+                )
             else:
                 account_card.auto_reply_btn.setText("开始回复")
                 account_card.auto_reply_btn.setEnabled(True)
@@ -495,6 +621,13 @@ class AutoReplyUI(QFrame):
 
             if success:
                 self.logger.info(f"账号 '{account_data['username']}' 自动回复停止成功")
+                InfoBar.info(
+                    title="已停止",
+                    content=f"账号「{account_data['username']}」自动回复已停止",
+                    position=InfoBarPosition.TOP,
+                    duration=2000,
+                    parent=self,
+                )
             else:
                 self.logger.warning(f"账号 '{account_data['username']}' 自动回复停止可能未完全成功")
 
