@@ -66,6 +66,11 @@ class CustomerAgentConstructorConfigTests(unittest.IsolatedAsyncioTestCase):
     async def test_global_database_path_is_used_when_constructor_omits_it(self):
         loaded_config = AgentConfig(
             db_path="global.db",
+            token_window=8192,
+            compress_ratio=0.4,
+            retain_count=6,
+            max_loops=7,
+            temperature=0.9,
             provider="deepseek",
             model_name="deepseek-chat",
             api_key="test-key",
@@ -95,7 +100,18 @@ class CustomerAgentConstructorConfigTests(unittest.IsolatedAsyncioTestCase):
         ):
             agent = CustomerAgent()
             self.assertTrue(await agent.initialize_async())
-            self.assertEqual(session_manager.call_args.kwargs["db_path"], "global.db")
+            self.assertEqual(
+                session_manager.call_args.kwargs,
+                {
+                    "db_path": "global.db",
+                    "token_window": 8192,
+                    "compress_ratio": 0.4,
+                    "retain_count": 6,
+                    "model_name": "deepseek-chat",
+                },
+            )
+            self.assertEqual(agent._config.max_loops, 7)
+            self.assertEqual(agent._config.temperature, 0.9)
             await agent.close()
 
 
