@@ -38,15 +38,7 @@ from Agent.CustomerAgent.custom.tool_decorator import get_tools_for_llm
 from utils.logger_loguru import get_logger
 
 # 导入重构后的模块
-from Agent.CustomerAgent.custom.agent_config import (
-    AgentConfig,
-    DEFAULT_DB_PATH,
-    DEFAULT_TOKEN_WINDOW,
-    DEFAULT_COMPRESS_RATIO,
-    DEFAULT_RETAIN_COUNT,
-    DEFAULT_MAX_LOOPS,
-    DEFAULT_TEMPERATURE,
-)
+from Agent.CustomerAgent.custom.agent_config import AgentConfig
 from Agent.CustomerAgent.custom.llm_client import LLMClient, LLMResponse
 from Agent.CustomerAgent.custom.message_builder import MessageBuilder
 from Agent.CustomerAgent.custom.multimodal import (
@@ -86,24 +78,30 @@ class CustomerAgent(Bot):
     def __init__(
         self,
         db_path: Optional[str] = None,
-        token_window: int = DEFAULT_TOKEN_WINDOW,
-        compress_ratio: float = DEFAULT_COMPRESS_RATIO,
-        retain_count: int = DEFAULT_RETAIN_COUNT,
-        max_loops: int = DEFAULT_MAX_LOOPS,
-        temperature: float = DEFAULT_TEMPERATURE,
+        token_window: Optional[int] = None,
+        compress_ratio: Optional[float] = None,
+        retain_count: Optional[int] = None,
+        max_loops: Optional[int] = None,
+        temperature: Optional[float] = None,
     ):
         super().__init__()
         self._is_initialized = False
 
-        # 配置参数
-        self._config = AgentConfig(
-            db_path=db_path or DEFAULT_DB_PATH,
-            token_window=token_window,
-            compress_ratio=compress_ratio,
-            retain_count=retain_count,
-            max_loops=max_loops,
-            temperature=temperature,
-        )
+        # None means "not supplied": let the global config (then AgentConfig
+        # defaults) provide the value. Explicit constructor values take priority.
+        self._runtime_overrides = {
+            name: value
+            for name, value in {
+                "token_window": token_window,
+                "compress_ratio": compress_ratio,
+                "retain_count": retain_count,
+                "max_loops": max_loops,
+                "temperature": temperature,
+            }.items()
+            if value is not None
+        }
+        self._db_path_override = db_path or None
+        self._config = AgentConfig()
 
         # 子组件（延迟初始化）
         self._llm_client: Optional[LLMClient] = None
@@ -133,8 +131,14 @@ class CustomerAgent(Bot):
             return True
 
         try:
-            # 1. 从配置文件加载配置
-            self._config = AgentConfig.load_from_config()
+            # 1. Load global settings (especially the LLM profile), while
+            # preserving runtime options supplied through CustomerAgent(...).
+            loaded_config = AgentConfig.load_from_config()
+            if self._db_path_override is not None:
+                loaded_config.db_path = self._db_path_override
+            for field_name, value in self._runtime_overrides.items():
+                setattr(loaded_config, field_name, value)
+            self._config = loaded_config
 
             # 2. 验证配置
             if not self._config.validate():
@@ -340,7 +344,21 @@ class CustomerAgent(Bot):
                 messages.append({"role": "assistant", "content": content})
                 return content
 
-            # 3. 保存 assistant 消息（包含 tool_calls）
+            # 3. 检查循环上限。不要把未执行的 tool_calls 写入会话历史：
+            # 持久化后缺少对应 tool 消息，下一轮请求会形成无效 transcript。
+            if loop_count >= self._config.max_loops - 1:
+                logger.warning(f"工具调用达到上限 {self._config.max_loops}，强制结束循环")
+                messages.append({
+                    "role": "user",
+                    "content": "[已达到最大工具调用次数，请基于已有信息给出最终回复。]",
+                })
+                try:
+                    final_response = await self._chat_with_vision_fallback(messages)
+                    return final_response.content or (response.content or "")
+                except Exception:
+                    return response.content or ""
+
+            # 4. 保存 assistant 消息（包含 tool_calls）
             assistant_msg = {
                 "role": "assistant",
                 "content": response.content or "",
@@ -367,19 +385,6 @@ class CustomerAgent(Bot):
                         ensure_ascii=False,
                     ),
                 )
-
-            # 4. 检查循环上限
-            if loop_count >= self._config.max_loops - 1:
-                logger.warning(f"工具调用达到上限 {self._config.max_loops}，强制结束循环")
-                messages.append({
-                    "role": "user",
-                    "content": "[已达到最大工具调用次数，请基于已有信息给出最终回复。]",
-                })
-                try:
-                    final_response = await self._chat_with_vision_fallback(messages)
-                    return final_response.content or assistant_msg["content"]
-                except Exception:
-                    return assistant_msg["content"]
 
             # 5. 并行执行所有工具调用
             tool_results = await self._tool_executor.execute_parallel(
