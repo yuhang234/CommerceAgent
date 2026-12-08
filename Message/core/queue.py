@@ -157,11 +157,13 @@ class SimpleMessageQueue:
         # Bound memory without discarding the entire active deduplication window.
         # OrderedDict preserves insertion order, so evict only the oldest keys.
         MAX_DEDUP_ENTRIES = 10000
+        evicted = 0
         while len(self._deduplication_cache) > MAX_DEDUP_ENTRIES:
             self._deduplication_cache.popitem(last=False)
-        if len(self._deduplication_cache) == MAX_DEDUP_ENTRIES:
+            evicted += 1
+        if evicted:
             self.logger.debug(
-                f"Deduplication cache reached {MAX_DEDUP_ENTRIES} entries; oldest keys are evicted"
+                f"Deduplication cache evicted {evicted} oldest entries at capacity"
             )
 
     async def clear(self):
