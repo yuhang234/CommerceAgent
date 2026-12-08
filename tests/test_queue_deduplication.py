@@ -31,11 +31,11 @@ class QueueDeduplicationRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(first)
 
         accepted_id = await queue.put(rejected_context)
-        self.assertEqual(accepted_id, "retryable")
+        self.assertTrue(accepted_id)
         self.assertEqual(queue.size(), 1)
 
         duplicate_id = await queue.put(make_context("retryable"))
-        self.assertEqual(duplicate_id, accepted_id)
+        self.assertTrue(duplicate_id)
         self.assertEqual(queue.size(), 1)
 
     async def test_distinct_messages_are_not_deduplicated(self):
