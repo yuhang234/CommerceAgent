@@ -34,9 +34,15 @@ class QueueDeduplicationRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(accepted_id)
         self.assertEqual(queue.size(), 1)
 
+        accepted = await queue.get(timeout=0.1)
+        self.assertIsNotNone(accepted)
+        self.assertEqual(accepted.context.msg_id, "retryable")
+
+        # The queue has capacity now, so duplicate suppression—not saturation—
+        # is what must prevent the repeated upstream message from being queued.
         duplicate_id = await queue.put(make_context("retryable"))
         self.assertTrue(duplicate_id)
-        self.assertEqual(queue.size(), 1)
+        self.assertEqual(queue.size(), 0)
 
     async def test_distinct_messages_are_not_deduplicated(self):
         queue = SimpleMessageQueue("dedup-distinct", QueueConfig(max_size=2))
