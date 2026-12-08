@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import time
+from collections import OrderedDict
 from typing import Optional, Dict, Set
 from utils.logger_loguru import get_logger
 
@@ -30,7 +31,9 @@ class SimpleMessageQueue:
         self._closed = False
 
         # 去重缓存（可选）
-        self._deduplication_cache: Set[str] = set() if config.enable_deduplication else None
+        self._deduplication_cache: Optional[OrderedDict[str, None]] = (
+            OrderedDict() if config.enable_deduplication else None
+        )
         self._last_cleanup_time = time.time()
 
     async def put(self, context: Context) -> str:
@@ -137,7 +140,7 @@ class SimpleMessageQueue:
             return True
 
         # 添加到缓存，并定期清理 + 限制大小避免内存泄漏
-        self._deduplication_cache.add(key_hash)
+        self._deduplication_cache[key_hash] = None
         self._cleanup_deduplication_cache()
         return False
 
@@ -151,13 +154,16 @@ class SimpleMessageQueue:
             self.logger.debug("Deduplication cache cleaned (time window)")
             return
 
-        # 限制最大缓存条目数（高并发保护）
+        # Bound memory without discarding the entire active deduplication window.
+        # OrderedDict preserves insertion order, so evict only the oldest keys.
         MAX_DEDUP_ENTRIES = 10000
-        if len(self._deduplication_cache) > MAX_DEDUP_ENTRIES:
-            # 清空一半以平衡内存和去重效果
-            self._deduplication_cache.clear()
-            self._last_cleanup_time = current_time
-            self.logger.warning(f"Deduplication cache exceeded {MAX_DEDUP_ENTRIES} entries, cleared")
+        while len(self._deduplication_cache) > MAX_DEDUP_ENTRIES:
+            self._deduplication_cache.popitem(last=False)
+        if len(self._deduplication_cache) == MAX_DEDUP_ENTRIES:
+            self.logger.debug(
+                "Deduplication cache reached %s entries; oldest keys are evicted",
+                MAX_DEDUP_ENTRIES,
+            )
 
     async def clear(self):
         """清空队列"""
