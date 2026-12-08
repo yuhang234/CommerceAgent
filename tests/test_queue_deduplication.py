@@ -36,7 +36,7 @@ class QueueDeduplicationRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         accepted = await queue.get(timeout=0.1)
         self.assertIsNotNone(accepted)
-        self.assertEqual(accepted.context.msg_id, "retryable")
+        self.assertEqual(accepted.context.kwargs.msg_id, "retryable")
 
         # The queue has capacity now, so duplicate suppression—not saturation—
         # is what must prevent the repeated upstream message from being queued.
