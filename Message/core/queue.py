@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import time
 from collections import OrderedDict
-from typing import Optional, Dict, Set
+from typing import Optional, Dict
 from utils.logger_loguru import get_logger
 
 from ..models.queue_models import MessageWrapper, QueueStats, QueueConfig
@@ -161,8 +161,7 @@ class SimpleMessageQueue:
             self._deduplication_cache.popitem(last=False)
         if len(self._deduplication_cache) == MAX_DEDUP_ENTRIES:
             self.logger.debug(
-                "Deduplication cache reached %s entries; oldest keys are evicted",
-                MAX_DEDUP_ENTRIES,
+                f"Deduplication cache reached {MAX_DEDUP_ENTRIES} entries; oldest keys are evicted"
             )
 
     async def clear(self):
