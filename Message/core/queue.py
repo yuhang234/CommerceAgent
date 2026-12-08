@@ -54,13 +54,18 @@ class SimpleMessageQueue:
             return message_wrapper.message_id
 
         try:
-            await self._queue.put(message_wrapper)
-            self._stats.enqueue()
-            self.logger.debug(f"Message enqueued: {message_wrapper.message_id}")
-            return message_wrapper.message_id
-
+            # put_nowait keeps the capacity check, deduplication check, enqueue,
+            # and cache update atomic within this event loop. A rejected message
+            # must remain retryable with the same upstream message ID.
+            self._queue.put_nowait(message_wrapper)
         except asyncio.QueueFull:
+            self._stats.total_enqueued += 1  # Count the rejected attempt as before.
             raise RuntimeError("Queue is full")
+
+        self._stats.enqueue()
+        self._remember_enqueued_message(message_wrapper)
+        self.logger.debug(f"Message enqueued: {message_wrapper.message_id}")
+        return message_wrapper.message_id
 
     async def get(self, timeout: Optional[float] = None) -> Optional[MessageWrapper]:
         """获取消息"""
@@ -107,20 +112,12 @@ class SimpleMessageQueue:
         self._closed = True
         self.logger.info(f"Queue {self.name} closed")
 
-    def _should_deduplicate(self, wrapper: MessageWrapper) -> bool:
-        """检查是否应该去重
-
-        去重键优先使用消息自身的 msg_id（用于防 WebSocket 重投递同一消息）；
-        缺少 msg_id 时退回 from_uid + 渠道 + 内容，避免不同用户发送相同
-        文本（如“你好”）被误判为重复而丢弃。
-        """
-        # dedup 关闭时缓存为 None；启用时空集合是正常状态，不能提前返回，
-        # 否则首条消息永远进不了缓存、去重形同虚设。
+    def _deduplication_key(self, wrapper: MessageWrapper) -> Optional[str]:
+        """Build the stable key used to detect duplicate incoming messages."""
         if self._deduplication_cache is None:
-            return False
+            return None
 
         msg_id = _context_value(wrapper.context, "msg_id")
-
         if msg_id:
             dedup_key = f"mid:{msg_id}"
         else:
@@ -129,17 +126,27 @@ class SimpleMessageQueue:
             ct = getattr(wrapper.context, "channel_type", None)
             if ct is not None:
                 channel = getattr(ct, "value", str(ct))
-            content_str = str(wrapper.context.content) if wrapper.context.content is not None else ""
+            content_str = (
+                str(wrapper.context.content)
+                if wrapper.context.content is not None
+                else ""
+            )
             dedup_key = f"u:{channel}:{from_uid}:{content_str}"
 
-        key_hash = hashlib.md5(dedup_key.encode("utf-8")).hexdigest()
-        if key_hash in self._deduplication_cache:
-            return True
+        return hashlib.md5(dedup_key.encode("utf-8")).hexdigest()
 
-        # 添加到缓存，并定期清理 + 限制大小避免内存泄漏
+    def _should_deduplicate(self, wrapper: MessageWrapper) -> bool:
+        """Check the cache without reserving a key for an unaccepted message."""
+        key_hash = self._deduplication_key(wrapper)
+        return key_hash is not None and key_hash in self._deduplication_cache
+
+    def _remember_enqueued_message(self, wrapper: MessageWrapper) -> None:
+        """Remember a message only after the queue has accepted it."""
+        key_hash = self._deduplication_key(wrapper)
+        if key_hash is None:
+            return
         self._deduplication_cache.add(key_hash)
         self._cleanup_deduplication_cache()
-        return False
 
     def _cleanup_deduplication_cache(self):
         """清理过期的去重缓存，限制最大条目数避免内存泄漏"""
