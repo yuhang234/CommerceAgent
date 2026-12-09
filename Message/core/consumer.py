@@ -35,6 +35,7 @@ class MessageConsumer:
         self.handlers: List[MessageHandler] = []
         self.semaphore = asyncio.Semaphore(self.max_concurrent)
         self.running = False
+        self._stop_requested = False
         self.consumer_task: Optional[asyncio.Task] = None
         self.consumer_tasks: List[asyncio.Task] = []
         self._tasks: set[asyncio.Task] = set()
@@ -53,6 +54,7 @@ class MessageConsumer:
             self.logger.warning(f"Consumer {self.queue_name} is already running")
             return
 
+        self._stop_requested = False
         self.running = True
         self.consumer_tasks = [
             asyncio.create_task(self._consume_loop(worker_id))
@@ -64,7 +66,10 @@ class MessageConsumer:
     async def _consume_loop(self, worker_id: int = 0) -> None:
         queue = self.queue_manager.get_or_create_queue(self.queue_name)
         try:
-            while self.running:
+            # During a graceful stop, keep taking queued messages until the
+            # queue is empty. The timeout in get() lets idle workers observe
+            # the stop request without requiring a sentinel in the shared queue.
+            while self.running or (self._stop_requested and not queue.is_empty()):
                 try:
                     wrapper = await queue.get(timeout=1.0)
                     if wrapper:
@@ -90,6 +95,7 @@ class MessageConsumer:
     async def stop(self, drain_timeout: float = 5.0) -> None:
         """Stop workers cooperatively, with a bounded drain deadline."""
         self.running = False
+        self._stop_requested = True
         tasks = [task for task in self.consumer_tasks if task and not task.done()]
         if tasks:
             try:
