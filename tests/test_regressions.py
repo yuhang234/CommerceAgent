@@ -239,6 +239,41 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(consumer.consumer_tasks), 0)
 
+    async def test_stop_drains_messages_already_queued(self):
+        received = []
+        started = asyncio.Event()
+        all_processed = asyncio.Event()
+
+        class RecordingSlowHandler(MessageHandler):
+            async def handle(self, context, metadata):
+                received.append(context.content)
+                started.set()
+                await asyncio.sleep(0.03)
+                if len(received) == 3:
+                    all_processed.set()
+                return True
+
+            def can_handle(self, context):
+                return True
+
+        queue_manager = QueueManager()
+        consumer = MessageConsumer(
+            "queued-drain", max_concurrent=1, queue_manager_instance=queue_manager
+        )
+        consumer.add_handler(RecordingSlowHandler())
+        queue = queue_manager.get_or_create_queue("queued-drain")
+        for uid in ("queued-a", "queued-b", "queued-c"):
+            await queue.put(_context(uid))
+
+        await consumer.start()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await consumer.stop(drain_timeout=2)
+
+        self.assertTrue(all_processed.is_set())
+        self.assertEqual(received, ["queued-a", "queued-b", "queued-c"])
+        self.assertTrue(queue.is_empty())
+        self.assertEqual(len(consumer.consumer_tasks), 0)
+
     async def test_stop_drains_in_flight_handler(self):
         started = asyncio.Event()
         finished = asyncio.Event()
