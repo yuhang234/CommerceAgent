@@ -141,7 +141,10 @@ class MessageConsumer:
 
     async def _cleanup_cancelled_stop(self, workers: List[asyncio.Task]) -> None:
         for task in workers:
-            if not task.done():
+            # wait_for/gather may already have delivered the cancellation that
+            # brought stop() into this cleanup path. Do not interrupt a worker
+            # that is performing its own cancellation cleanup.
+            if not task.done() and not task.cancelling():
                 task.cancel()
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
