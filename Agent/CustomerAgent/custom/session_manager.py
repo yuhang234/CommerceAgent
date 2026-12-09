@@ -293,6 +293,48 @@ class SessionManager:
         token_count = self.estimate_tokens(messages)
         return token_count > self.threshold
 
+    @staticmethod
+    def _safe_retain_start(messages: List[AgentMessage], retain_start: int) -> int:
+        """Move the retention boundary backward rather than split a tool-call group.
+
+        Assistant tool calls are persisted as JSON in content while each
+        result is a separate row linked by tool_call_id. If a result falls
+        in the retained tail but its assistant request falls in the summarized
+        prefix, retain the request too so MessageBuilder can restore a valid
+        tool transcript.
+        """
+        request_indexes: Dict[str, int] = {}
+        result_indexes: Dict[str, List[int]] = {}
+
+        for index, message in enumerate(messages):
+            if message.role == "assistant" and message.content:
+                try:
+                    payload = json.loads(message.content)
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                tool_calls = payload.get("tool_calls")
+                if not isinstance(tool_calls, list):
+                    continue
+                for call in tool_calls:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id")
+                    if isinstance(call_id, str) and call_id:
+                        request_indexes[call_id] = index
+            elif message.role == "tool" and message.tool_call_id:
+                result_indexes.setdefault(message.tool_call_id, []).append(index)
+
+        safe_start = retain_start
+        for call_id, request_index in request_indexes.items():
+            if request_index < safe_start and any(
+                result_index >= safe_start
+                for result_index in result_indexes.get(call_id, [])
+            ):
+                safe_start = min(safe_start, request_index)
+        return safe_start
+
     async def compress_history(
         self,
         session_id: str,
@@ -319,9 +361,10 @@ class SessionManager:
                 logger.debug(f"消息数量 {len(messages)} 未达到压缩阈值，跳过")
                 return False
 
-            # 2. 分离要压缩的旧消息和要保留的新消息
-            old_messages = messages[:-self.retain_count]
-            retain_messages = messages[-self.retain_count:]
+            # 2. Keep assistant tool-call messages together with their tool results.
+            retain_start = self._safe_retain_start(messages, len(messages) - self.retain_count)
+            old_messages = messages[:retain_start]
+            retain_messages = messages[retain_start:]
 
             # 3. 生成摘要
             summary_input = [
