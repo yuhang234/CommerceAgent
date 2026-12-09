@@ -58,14 +58,14 @@ class SafeCompressionBoundaryTests(unittest.TestCase):
 
     def test_boundary_expansion_reaches_a_stable_group_partition(self):
         messages = [
-            message(),
             assistant_call("call-1"),
-            tool_result("call-1"),
+            message(),
             assistant_call("call-2"),
+            tool_result("call-1"),
             tool_result("call-2"),
             message(),
         ]
-        self.assertEqual(SessionManager._safe_retain_start(messages, 4), 1)
+        self.assertEqual(SessionManager._safe_retain_start(messages, 4), 0)
 
 
 class CompressionNoOpIntegrationTests(unittest.IsolatedAsyncioTestCase):
