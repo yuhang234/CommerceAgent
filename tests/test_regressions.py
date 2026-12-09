@@ -274,6 +274,42 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(queue.is_empty())
         self.assertEqual(len(consumer.consumer_tasks), 0)
 
+    async def test_concurrent_stop_waits_for_drain_before_manager_removal(self):
+        queue_manager = QueueManager()
+        manager = MessageConsumerManager(queue_manager_instance=queue_manager)
+        consumer = manager.create_consumer("concurrent-stop", max_concurrent=1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                await release.wait()
+                return True
+
+        consumer.add_handler(BlockingHandler())
+        await consumer.start()
+        await queue_manager.get_or_create_queue("concurrent-stop").put(_context("first"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        first_stop = asyncio.create_task(consumer.stop(drain_timeout=2))
+        await asyncio.sleep(0)
+        second_stop = asyncio.create_task(
+            manager.stop_consumer("concurrent-stop", remove=True)
+        )
+        try:
+            await asyncio.sleep(0)
+            self.assertFalse(second_stop.done())
+            self.assertIs(manager.get_consumer("concurrent-stop"), consumer)
+        finally:
+            release.set()
+            await asyncio.gather(first_stop, second_stop)
+
+        self.assertIsNone(manager.get_consumer("concurrent-stop"))
+
     async def test_manager_does_not_replace_consumer_while_draining(self):
         queue_manager = QueueManager()
         manager = MessageConsumerManager(queue_manager_instance=queue_manager)
