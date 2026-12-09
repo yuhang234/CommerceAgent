@@ -36,6 +36,8 @@ class MessageConsumer:
         self.semaphore = asyncio.Semaphore(self.max_concurrent)
         self.running = False
         self._stopping = False
+        self._stop_complete = asyncio.Event()
+        self._stop_complete.set()
         self._stop_requested = False
         self.consumer_task: Optional[asyncio.Task] = None
         self.consumer_tasks: List[asyncio.Task] = []
@@ -96,8 +98,10 @@ class MessageConsumer:
     async def stop(self, drain_timeout: float = 5.0) -> None:
         """Stop workers cooperatively, with a bounded drain deadline."""
         if self._stopping:
+            await self._stop_complete.wait()
             return
         self._stopping = True
+        self._stop_complete.clear()
         self.running = False
         self._stop_requested = True
         try:
@@ -122,6 +126,7 @@ class MessageConsumer:
             self._tasks.clear()
         finally:
             self._stopping = False
+            self._stop_complete.set()
 
     async def _process_message(self, wrapper: MessageWrapper) -> None:
         async with self.semaphore:
