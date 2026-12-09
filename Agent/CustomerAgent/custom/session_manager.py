@@ -366,6 +366,15 @@ class SessionManager:
             old_messages = messages[:retain_start]
             retain_messages = messages[retain_start:]
 
+            # The safe boundary may move to the beginning when a tool-call
+            # group spans the whole history. In that case there is nothing
+            # to summarize or delete; avoid adding a summary without reducing
+            # the history, which would otherwise trigger repeated compression.
+            if not old_messages:
+                logger.debug("没有可安全压缩的旧消息，跳过")
+                session.rollback()
+                return False
+
             # 3. 生成摘要
             summary_input = [
                 {
