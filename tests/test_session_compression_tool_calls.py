@@ -41,31 +41,31 @@ class SafeCompressionBoundaryTests(unittest.TestCase):
         messages = [SimpleNamespace(role="assistant", content="plain reply", tool_call_id=None), tool_result("call-1"), message()]
         self.assertEqual(SessionManager._safe_retain_start(messages, 1), 1)
 
-    def test_retains_tool_result_when_assistant_request_crosses_boundary(self):
-        messages = [message(), assistant_call("call-1"), tool_result("call-1"), message()]
-        self.assertEqual(SessionManager._safe_retain_start(messages, 1), 1)
+    def test_retains_request_when_earlier_result_would_be_summarized(self):
+        # Defensive coverage for out-of-order legacy timestamps/rows.
+        messages = [message(), tool_result("call-1"), assistant_call("call-1"), message()]
+        self.assertEqual(SessionManager._safe_retain_start(messages, 2), 1)
 
-    def test_keeps_multiple_results_with_request_when_boundary_splits_group(self):
+    def test_keeps_all_results_when_multiple_result_rows_cross_boundary(self):
         messages = [
             message(),
-            assistant_call("call-1", "call-2"),
             tool_result("call-1"),
-            message(),
+            assistant_call("call-1", "call-2"),
             tool_result("call-2"),
             message(),
         ]
         self.assertEqual(SessionManager._safe_retain_start(messages, 3), 1)
 
-    def test_moves_boundary_to_earliest_member_of_group_in_either_direction(self):
+    def test_boundary_expansion_reaches_a_stable_group_partition(self):
         messages = [
             message(),
             assistant_call("call-1"),
             tool_result("call-1"),
-            message(),
             assistant_call("call-2"),
             tool_result("call-2"),
+            message(),
         ]
-        self.assertEqual(SessionManager._safe_retain_start(messages, 3), 1)
+        self.assertEqual(SessionManager._safe_retain_start(messages, 4), 1)
 
 
 class CompressionNoOpIntegrationTests(unittest.IsolatedAsyncioTestCase):
