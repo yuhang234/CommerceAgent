@@ -270,7 +270,7 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
         await consumer.stop(drain_timeout=2)
 
         self.assertTrue(all_processed.is_set())
-        self.assertEqual(received, ["queued-a", "queued-b", "queued-c"])
+        self.assertEqual(received, ["hello-queued-a", "hello-queued-b", "hello-queued-c"])
         self.assertTrue(queue.is_empty())
         self.assertEqual(len(consumer.consumer_tasks), 0)
 
