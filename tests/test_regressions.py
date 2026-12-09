@@ -13,7 +13,7 @@ from Agent.CustomerAgent.custom.tool_decorator import (
     agent_tool,
     execute_tool,
 )
-from Message.core.consumer import MessageConsumer
+from Message.core.consumer import MessageConsumer, MessageConsumerManager
 from Message.core.handlers import MessageHandler
 from Message.core.queue import QueueManager
 from bridge.context import (
@@ -273,6 +273,42 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received, ["hello-queued-a", "hello-queued-b", "hello-queued-c"])
         self.assertTrue(queue.is_empty())
         self.assertEqual(len(consumer.consumer_tasks), 0)
+
+    async def test_manager_does_not_replace_consumer_while_draining(self):
+        queue_manager = QueueManager()
+        manager = MessageConsumerManager(queue_manager_instance=queue_manager)
+        consumer = manager.create_consumer("manager-drain", max_concurrent=1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                await release.wait()
+                return True
+
+        consumer.add_handler(BlockingHandler())
+        await consumer.start()
+        await queue_manager.get_or_create_queue("manager-drain").put(_context("first"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stop_task = asyncio.create_task(consumer.stop(drain_timeout=2))
+        try:
+            for _ in range(10):
+                if consumer.is_running():
+                    await asyncio.sleep(0)
+            self.assertIs(manager.create_consumer("manager-drain"), consumer)
+            await consumer.start()
+            self.assertIs(manager.get_consumer("manager-drain"), consumer)
+        finally:
+            release.set()
+            await stop_task
+
+        replacement = manager.create_consumer("manager-drain")
+        self.assertIsNot(replacement, consumer)
 
     async def test_stop_drains_in_flight_handler(self):
         started = asyncio.Event()

@@ -35,6 +35,7 @@ class MessageConsumer:
         self.handlers: List[MessageHandler] = []
         self.semaphore = asyncio.Semaphore(self.max_concurrent)
         self.running = False
+        self._stopping = False
         self._stop_requested = False
         self.consumer_task: Optional[asyncio.Task] = None
         self.consumer_tasks: List[asyncio.Task] = []
@@ -47,10 +48,10 @@ class MessageConsumer:
         self.logger.debug(f"Added handler: {handler.__class__.__name__}")
 
     def is_running(self) -> bool:
-        return self.running
+        return self.running or self._stopping
 
     async def start(self) -> None:
-        if self.running:
+        if self.running or self._stopping:
             self.logger.warning(f"Consumer {self.queue_name} is already running")
             return
 
@@ -94,27 +95,33 @@ class MessageConsumer:
 
     async def stop(self, drain_timeout: float = 5.0) -> None:
         """Stop workers cooperatively, with a bounded drain deadline."""
+        if self._stopping:
+            return
+        self._stopping = True
         self.running = False
         self._stop_requested = True
-        tasks = [task for task in self.consumer_tasks if task and not task.done()]
-        if tasks:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*tasks, return_exceptions=True),
-                    timeout=max(0.0, float(drain_timeout)),
-                )
-            except asyncio.TimeoutError:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-        self.consumer_tasks.clear()
-        self.consumer_task = None
+        try:
+            tasks = [task for task in self.consumer_tasks if task and not task.done()]
+            if tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*tasks, return_exceptions=True),
+                        timeout=max(0.0, float(drain_timeout)),
+                    )
+                except asyncio.TimeoutError:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            self.consumer_tasks.clear()
+            self.consumer_task = None
 
-        pending = [task for task in self._tasks if not task.done()]
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        self._tasks.clear()
+            pending = [task for task in self._tasks if not task.done()]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._tasks.clear()
+        finally:
+            self._stopping = False
 
     async def _process_message(self, wrapper: MessageWrapper) -> None:
         async with self.semaphore:
