@@ -303,8 +303,7 @@ class SessionManager:
         prefix, retain the request too so MessageBuilder can restore a valid
         tool transcript.
         """
-        request_indexes: Dict[str, int] = {}
-        result_indexes: Dict[str, List[int]] = {}
+        group_indexes: Dict[str, List[int]] = {}
 
         for index, message in enumerate(messages):
             if message.role == "assistant" and message.content:
@@ -322,17 +321,25 @@ class SessionManager:
                         continue
                     call_id = call.get("id")
                     if isinstance(call_id, str) and call_id:
-                        request_indexes[call_id] = index
+                        group_indexes.setdefault(call_id, []).append(index)
             elif message.role == "tool" and message.tool_call_id:
-                result_indexes.setdefault(message.tool_call_id, []).append(index)
+                group_indexes.setdefault(message.tool_call_id, []).append(index)
 
+        # A group must stay entirely on one side of the summary boundary.
+        # Moving the boundary can expose another split group, so repeat until
+        # all known request/result groups are wholly retained or summarized.
         safe_start = retain_start
-        for call_id, request_index in request_indexes.items():
-            if request_index < safe_start and any(
-                result_index >= safe_start
-                for result_index in result_indexes.get(call_id, [])
-            ):
-                safe_start = min(safe_start, request_index)
+        changed = True
+        while changed:
+            changed = False
+            for indexes in group_indexes.values():
+                if any(index < safe_start for index in indexes) and any(
+                    index >= safe_start for index in indexes
+                ):
+                    earlier_index = min(indexes)
+                    if earlier_index < safe_start:
+                        safe_start = earlier_index
+                        changed = True
         return safe_start
 
     async def compress_history(
