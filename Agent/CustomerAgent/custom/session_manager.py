@@ -298,10 +298,9 @@ class SessionManager:
         """Move the retention boundary backward rather than split a tool-call group.
 
         Assistant tool calls are persisted as JSON in content while each
-        result is a separate row linked by tool_call_id. If a result falls
-        in the retained tail but its assistant request falls in the summarized
-        prefix, retain the request too so MessageBuilder can restore a valid
-        tool transcript.
+        result is a separate row linked by tool_call_id. Keep every known
+        request/result group wholly in either the summarized prefix or the
+        retained tail so MessageBuilder can restore a valid tool transcript.
         """
         group_indexes: Dict[str, List[int]] = {}
 
