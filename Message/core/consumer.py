@@ -124,6 +124,23 @@ class MessageConsumer:
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
             self._tasks.clear()
+        except asyncio.CancelledError:
+            # Cancellation of the caller must not leave workers or processing
+            # tasks running after the lifecycle state is released.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.consumer_tasks.clear()
+            self.consumer_task = None
+
+            pending = [task for task in self._tasks if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._tasks.clear()
+            raise
         finally:
             self._stopping = False
             self._stop_complete.set()

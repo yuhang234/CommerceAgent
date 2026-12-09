@@ -346,6 +346,42 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
         replacement = manager.create_consumer("manager-drain")
         self.assertIsNot(replacement, consumer)
 
+    async def test_cancelled_stop_cleans_up_workers_before_releasing_state(self):
+        queue_manager = QueueManager()
+        consumer = MessageConsumer(
+            "cancelled-stop", max_concurrent=1, queue_manager_instance=queue_manager
+        )
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                await release.wait()
+                return True
+
+        consumer.add_handler(BlockingHandler())
+        await consumer.start()
+        worker_tasks = list(consumer.consumer_tasks)
+        await queue_manager.get_or_create_queue("cancelled-stop").put(_context("first"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stop_task = asyncio.create_task(consumer.stop(drain_timeout=10))
+        await asyncio.sleep(0)
+        stop_task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await stop_task
+
+        self.assertFalse(consumer.is_running())
+        self.assertEqual(consumer.consumer_tasks, [])
+        self.assertIsNone(consumer.consumer_task)
+        self.assertTrue(all(task.done() for task in worker_tasks))
+        self.assertTrue(all(task.done() for task in consumer._tasks))
+        self.assertFalse(consumer._stopping)
+
     async def test_stop_drains_in_flight_handler(self):
         started = asyncio.Event()
         finished = asyncio.Event()
