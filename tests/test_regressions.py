@@ -382,6 +382,58 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(task.done() for task in consumer._tasks))
         self.assertFalse(consumer._stopping)
 
+    async def test_repeated_cancellation_waits_for_stop_cleanup(self):
+        queue_manager = QueueManager()
+        consumer = MessageConsumer(
+            "repeated-cancel", max_concurrent=1, queue_manager_instance=queue_manager
+        )
+        started = asyncio.Event()
+        cleanup_started = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+
+        class CancellationAwareHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cleanup_started.set()
+                    await finish_cleanup.wait()
+                    raise
+
+        consumer.add_handler(CancellationAwareHandler())
+        await consumer.start()
+        worker_tasks = list(consumer.consumer_tasks)
+        await queue_manager.get_or_create_queue("repeated-cancel").put(
+            _context("first")
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stop_task = asyncio.create_task(consumer.stop(drain_timeout=10))
+        await asyncio.sleep(0)
+        stop_task.cancel()
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+
+        stop_task.cancel()
+        await asyncio.sleep(0)
+        self.assertFalse(stop_task.done())
+        self.assertTrue(consumer.is_running())
+        self.assertTrue(consumer._stopping)
+
+        finish_cleanup.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await stop_task
+
+        self.assertTrue(all(task.done() for task in worker_tasks))
+        self.assertEqual(consumer.consumer_tasks, [])
+        self.assertIsNone(consumer.consumer_task)
+        self.assertEqual(consumer._tasks, set())
+        self.assertFalse(consumer.is_running())
+        self.assertFalse(consumer._stopping)
+
     async def test_stop_drains_in_flight_handler(self):
         started = asyncio.Event()
         finished = asyncio.Event()

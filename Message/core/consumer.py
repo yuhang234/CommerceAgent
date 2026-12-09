@@ -125,25 +125,35 @@ class MessageConsumer:
                 await asyncio.gather(*pending, return_exceptions=True)
             self._tasks.clear()
         except asyncio.CancelledError:
-            # Cancellation of the caller must not leave workers or processing
-            # tasks running after the lifecycle state is released.
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            self.consumer_tasks.clear()
-            self.consumer_task = None
-
-            pending = [task for task in self._tasks if not task.done()]
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            self._tasks.clear()
+            # Keep the stopping state until cleanup finishes, even if this
+            # caller receives additional cancellation requests.
+            cleanup_task = asyncio.create_task(self._cleanup_cancelled_stop(tasks))
+            while not cleanup_task.done():
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    continue
+            cleanup_task.result()
             raise
         finally:
             self._stopping = False
             self._stop_complete.set()
+
+    async def _cleanup_cancelled_stop(self, workers: List[asyncio.Task]) -> None:
+        for task in workers:
+            if not task.done():
+                task.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+        self.consumer_tasks.clear()
+        self.consumer_task = None
+
+        pending = [task for task in self._tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._tasks.clear()
 
     async def _process_message(self, wrapper: MessageWrapper) -> None:
         async with self.semaphore:
