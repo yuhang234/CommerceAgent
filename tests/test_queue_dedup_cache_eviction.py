@@ -29,15 +29,13 @@ class QueueDeduplicationCacheTests(unittest.TestCase):
             QueueConfig(enable_deduplication=True, deduplication_window=300),
         )
         queue._deduplication_cache = OrderedDict(
-            (("old-key", None), ("recent-key", None))
+            (("old-key", 100.0), ("recent-key", 399.0))
         )
-        queue._last_cleanup_time = 100.0
 
-        with patch("Message.core.queue.time.time", return_value=401.0):
+        with patch("Message.core.queue.time.monotonic", return_value=401.0):
             queue._cleanup_deduplication_cache()
 
-        self.assertEqual(len(queue._deduplication_cache), 0)
-        self.assertEqual(queue._last_cleanup_time, 401.0)
+        self.assertEqual(list(queue._deduplication_cache.items()), [("recent-key", 399.0)])
 
 
 if __name__ == "__main__":

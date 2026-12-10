@@ -52,7 +52,8 @@ class QueueDeduplicationRegressionTests(unittest.IsolatedAsyncioTestCase):
         await queue.get(timeout=0.1)
 
         # Simulate an idle period longer than the deduplication window.
-        queue._last_cleanup_time -= 301
+        key = next(iter(queue._deduplication_cache))
+        queue._deduplication_cache[key] = __import__('time').monotonic() - 301
 
         await queue.put(make_context("same-after-idle"))
         self.assertEqual(queue.size(), 1)

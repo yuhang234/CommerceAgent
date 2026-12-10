@@ -31,10 +31,9 @@ class SimpleMessageQueue:
         self._closed = False
 
         # 去重缓存（可选）
-        self._deduplication_cache: Optional[OrderedDict[str, None]] = (
+        self._deduplication_cache: Optional[OrderedDict[str, float]] = (
             OrderedDict() if config.enable_deduplication else None
         )
-        self._last_cleanup_time = time.time()
 
     async def put(self, context: Context) -> str:
         """放入消息"""
@@ -154,19 +153,28 @@ class SimpleMessageQueue:
         key_hash = self._deduplication_key(wrapper)
         if key_hash is None:
             return
-        self._deduplication_cache[key_hash] = None
+        self._deduplication_cache[key_hash] = time.monotonic()
         self._enforce_deduplication_capacity()
 
     def _cleanup_deduplication_cache(self):
-        """清理过期的去重缓存，限制最大条目数避免内存泄漏"""
-        current_time = time.time()
-        # 定期清空缓存
-        if current_time - self._last_cleanup_time > self.config.deduplication_window:
-            self._deduplication_cache.clear()
-            self._last_cleanup_time = current_time
-            self.logger.debug("Deduplication cache cleaned (time window)")
+        """Remove keys whose individual deduplication windows have elapsed."""
+        if self._deduplication_cache is None:
             return
 
+        now = time.monotonic()
+        window = max(0.0, float(self.config.deduplication_window))
+        expired = 0
+        # Entries are inserted in timestamp order; remove only the expired
+        # prefix so a recent message is never evicted with an older batch.
+        while self._deduplication_cache:
+            _, inserted_at = next(iter(self._deduplication_cache.items()))
+            if now - inserted_at <= window:
+                break
+            self._deduplication_cache.popitem(last=False)
+            expired += 1
+
+        if expired:
+            self.logger.debug(f"Deduplication cache expired {expired} old entries")
         self._enforce_deduplication_capacity()
 
     def _enforce_deduplication_capacity(self) -> None:
