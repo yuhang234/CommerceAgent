@@ -13,10 +13,11 @@ class QueueDeduplicationCacheTests(unittest.TestCase):
             QueueConfig(enable_deduplication=True),
         )
         queue._deduplication_cache = OrderedDict(
-            (f"key-{index}", float(index)) for index in range(10001)
+            (f"key-{index}", 9999.0) for index in range(10001)
         )
 
-        queue._cleanup_deduplication_cache()
+        with patch("Message.core.queue.time.monotonic", return_value=10000.0):
+            queue._cleanup_deduplication_cache()
 
         self.assertEqual(len(queue._deduplication_cache), 10000)
         self.assertNotIn("key-0", queue._deduplication_cache)
