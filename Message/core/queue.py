@@ -51,6 +51,12 @@ class SimpleMessageQueue:
             timestamp=time.time()
         )
 
+        # Expire old keys before checking duplicates. Otherwise, a repeated
+        # message can remain suppressed indefinitely when no new unique message
+        # arrives to trigger the periodic cleanup.
+        if self._deduplication_cache is not None:
+            self._cleanup_deduplication_cache()
+
         # 检查去重
         if self._should_deduplicate(message_wrapper):
             self.logger.debug(f"Message deduplicated: {message_wrapper.message_id}")

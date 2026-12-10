@@ -44,6 +44,24 @@ class QueueDeduplicationRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(duplicate_id)
         self.assertEqual(queue.size(), 0)
 
+    async def test_expired_key_is_accepted_and_new_key_remains_cached(self):
+        queue = SimpleMessageQueue(
+            "dedup-expired-key", QueueConfig(max_size=2, deduplication_window=300)
+        )
+        await queue.put(make_context("same-after-idle"))
+        await queue.get(timeout=0.1)
+
+        # Simulate an idle period longer than the deduplication window.
+        queue._last_cleanup_time -= 301
+
+        await queue.put(make_context("same-after-idle"))
+        self.assertEqual(queue.size(), 1)
+
+        # The newly accepted key must remain cached after the expiry pass.
+        await queue.get(timeout=0.1)
+        await queue.put(make_context("same-after-idle"))
+        self.assertEqual(queue.size(), 0)
+
     async def test_distinct_messages_are_not_deduplicated(self):
         queue = SimpleMessageQueue("dedup-distinct", QueueConfig(max_size=2))
 
