@@ -155,7 +155,7 @@ class SimpleMessageQueue:
         if key_hash is None:
             return
         self._deduplication_cache[key_hash] = None
-        self._cleanup_deduplication_cache()
+        self._enforce_deduplication_capacity()
 
     def _cleanup_deduplication_cache(self):
         """清理过期的去重缓存，限制最大条目数避免内存泄漏"""
@@ -167,7 +167,10 @@ class SimpleMessageQueue:
             self.logger.debug("Deduplication cache cleaned (time window)")
             return
 
-        # Bound memory while retaining the newest keys in the active window.
+        self._enforce_deduplication_capacity()
+
+    def _enforce_deduplication_capacity(self) -> None:
+        """Keep the newest deduplication keys within the memory bound."""
         MAX_DEDUP_ENTRIES = 10000
         evicted = 0
         while len(self._deduplication_cache) > MAX_DEDUP_ENTRIES:
