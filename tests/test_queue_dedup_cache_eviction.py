@@ -13,7 +13,7 @@ class QueueDeduplicationCacheTests(unittest.TestCase):
             QueueConfig(enable_deduplication=True),
         )
         queue._deduplication_cache = OrderedDict(
-            (f"key-{index}", None) for index in range(10001)
+            (f"key-{index}", float(index)) for index in range(10001)
         )
 
         queue._cleanup_deduplication_cache()

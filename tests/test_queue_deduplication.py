@@ -1,4 +1,5 @@
 import unittest
+import time
 
 from Message.core.queue import SimpleMessageQueue
 from Message.models.queue_models import QueueConfig
@@ -53,7 +54,7 @@ class QueueDeduplicationRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         # Simulate an idle period longer than the deduplication window.
         key = next(iter(queue._deduplication_cache))
-        queue._deduplication_cache[key] = __import__('time').monotonic() - 301
+        queue._deduplication_cache[key] = time.monotonic() - 301
 
         await queue.put(make_context("same-after-idle"))
         self.assertEqual(queue.size(), 1)
