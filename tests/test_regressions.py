@@ -13,7 +13,7 @@ from Agent.CustomerAgent.custom.tool_decorator import (
     agent_tool,
     execute_tool,
 )
-from Message.core.consumer import MessageConsumer
+from Message.core.consumer import MessageConsumer, MessageConsumerManager
 from Message.core.handlers import MessageHandler
 from Message.core.queue import QueueManager
 from bridge.context import (
@@ -238,6 +238,201 @@ class ConsumerRegressionTests(unittest.IsolatedAsyncioTestCase):
             {"customer-a", "customer-b", "customer-c"},
         )
         self.assertEqual(len(consumer.consumer_tasks), 0)
+
+    async def test_stop_drains_messages_already_queued(self):
+        received = []
+        started = asyncio.Event()
+        all_processed = asyncio.Event()
+
+        class RecordingSlowHandler(MessageHandler):
+            async def handle(self, context, metadata):
+                received.append(context.content)
+                started.set()
+                await asyncio.sleep(0.03)
+                if len(received) == 3:
+                    all_processed.set()
+                return True
+
+            def can_handle(self, context):
+                return True
+
+        queue_manager = QueueManager()
+        consumer = MessageConsumer(
+            "queued-drain", max_concurrent=1, queue_manager_instance=queue_manager
+        )
+        consumer.add_handler(RecordingSlowHandler())
+        queue = queue_manager.get_or_create_queue("queued-drain")
+        for uid in ("queued-a", "queued-b", "queued-c"):
+            await queue.put(_context(uid))
+
+        await consumer.start()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await consumer.stop(drain_timeout=2)
+
+        self.assertTrue(all_processed.is_set())
+        self.assertEqual(received, ["hello-queued-a", "hello-queued-b", "hello-queued-c"])
+        self.assertTrue(queue.is_empty())
+        self.assertEqual(len(consumer.consumer_tasks), 0)
+
+    async def test_concurrent_stop_waits_for_drain_before_manager_removal(self):
+        queue_manager = QueueManager()
+        manager = MessageConsumerManager(queue_manager_instance=queue_manager)
+        consumer = manager.create_consumer("concurrent-stop", max_concurrent=1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                await release.wait()
+                return True
+
+        consumer.add_handler(BlockingHandler())
+        await consumer.start()
+        await queue_manager.get_or_create_queue("concurrent-stop").put(_context("first"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        first_stop = asyncio.create_task(consumer.stop(drain_timeout=2))
+        await asyncio.sleep(0)
+        second_stop = asyncio.create_task(
+            manager.stop_consumer("concurrent-stop", remove=True)
+        )
+        try:
+            await asyncio.sleep(0)
+            self.assertFalse(second_stop.done())
+            self.assertIs(manager.get_consumer("concurrent-stop"), consumer)
+        finally:
+            release.set()
+            await asyncio.gather(first_stop, second_stop)
+
+        self.assertIsNone(manager.get_consumer("concurrent-stop"))
+
+    async def test_manager_does_not_replace_consumer_while_draining(self):
+        queue_manager = QueueManager()
+        manager = MessageConsumerManager(queue_manager_instance=queue_manager)
+        consumer = manager.create_consumer("manager-drain", max_concurrent=1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                await release.wait()
+                return True
+
+        consumer.add_handler(BlockingHandler())
+        await consumer.start()
+        await queue_manager.get_or_create_queue("manager-drain").put(_context("first"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stop_task = asyncio.create_task(consumer.stop(drain_timeout=2))
+        try:
+            for _ in range(10):
+                if consumer.is_running():
+                    await asyncio.sleep(0)
+            self.assertIs(manager.create_consumer("manager-drain"), consumer)
+            await consumer.start()
+            self.assertIs(manager.get_consumer("manager-drain"), consumer)
+        finally:
+            release.set()
+            await stop_task
+
+        replacement = manager.create_consumer("manager-drain")
+        self.assertIsNot(replacement, consumer)
+
+    async def test_cancelled_stop_cleans_up_workers_before_releasing_state(self):
+        queue_manager = QueueManager()
+        consumer = MessageConsumer(
+            "cancelled-stop", max_concurrent=1, queue_manager_instance=queue_manager
+        )
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                await release.wait()
+                return True
+
+        consumer.add_handler(BlockingHandler())
+        await consumer.start()
+        worker_tasks = list(consumer.consumer_tasks)
+        await queue_manager.get_or_create_queue("cancelled-stop").put(_context("first"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stop_task = asyncio.create_task(consumer.stop(drain_timeout=10))
+        await asyncio.sleep(0)
+        stop_task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await stop_task
+
+        self.assertFalse(consumer.is_running())
+        self.assertEqual(consumer.consumer_tasks, [])
+        self.assertIsNone(consumer.consumer_task)
+        self.assertTrue(all(task.done() for task in worker_tasks))
+        self.assertTrue(all(task.done() for task in consumer._tasks))
+        self.assertFalse(consumer._stopping)
+
+    async def test_repeated_cancellation_waits_for_stop_cleanup(self):
+        queue_manager = QueueManager()
+        consumer = MessageConsumer(
+            "repeated-cancel", max_concurrent=1, queue_manager_instance=queue_manager
+        )
+        started = asyncio.Event()
+        cleanup_started = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+
+        class CancellationAwareHandler(MessageHandler):
+            def can_handle(self, context):
+                return True
+
+            async def handle(self, context, metadata):
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cleanup_started.set()
+                    await finish_cleanup.wait()
+                    raise
+
+        consumer.add_handler(CancellationAwareHandler())
+        await consumer.start()
+        worker_tasks = list(consumer.consumer_tasks)
+        await queue_manager.get_or_create_queue("repeated-cancel").put(
+            _context("first")
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stop_task = asyncio.create_task(consumer.stop(drain_timeout=10))
+        await asyncio.sleep(0)
+        stop_task.cancel()
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+
+        stop_task.cancel()
+        await asyncio.sleep(0)
+        self.assertFalse(stop_task.done())
+        self.assertTrue(consumer.is_running())
+        self.assertTrue(consumer._stopping)
+
+        finish_cleanup.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await stop_task
+
+        self.assertTrue(all(task.done() for task in worker_tasks))
+        self.assertEqual(consumer.consumer_tasks, [])
+        self.assertIsNone(consumer.consumer_task)
+        self.assertEqual(consumer._tasks, set())
+        self.assertFalse(consumer.is_running())
+        self.assertFalse(consumer._stopping)
 
     async def test_stop_drains_in_flight_handler(self):
         started = asyncio.Event()

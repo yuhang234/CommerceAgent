@@ -35,6 +35,10 @@ class MessageConsumer:
         self.handlers: List[MessageHandler] = []
         self.semaphore = asyncio.Semaphore(self.max_concurrent)
         self.running = False
+        self._stopping = False
+        self._stop_complete = asyncio.Event()
+        self._stop_complete.set()
+        self._stop_requested = False
         self.consumer_task: Optional[asyncio.Task] = None
         self.consumer_tasks: List[asyncio.Task] = []
         self._tasks: set[asyncio.Task] = set()
@@ -46,13 +50,14 @@ class MessageConsumer:
         self.logger.debug(f"Added handler: {handler.__class__.__name__}")
 
     def is_running(self) -> bool:
-        return self.running
+        return self.running or self._stopping
 
     async def start(self) -> None:
-        if self.running:
+        if self.running or self._stopping:
             self.logger.warning(f"Consumer {self.queue_name} is already running")
             return
 
+        self._stop_requested = False
         self.running = True
         self.consumer_tasks = [
             asyncio.create_task(self._consume_loop(worker_id))
@@ -64,7 +69,10 @@ class MessageConsumer:
     async def _consume_loop(self, worker_id: int = 0) -> None:
         queue = self.queue_manager.get_or_create_queue(self.queue_name)
         try:
-            while self.running:
+            # During a graceful stop, keep taking queued messages until the
+            # queue is empty. The timeout in get() lets idle workers observe
+            # the stop request without requiring a sentinel in the shared queue.
+            while self.running or (self._stop_requested and not queue.is_empty()):
                 try:
                     wrapper = await queue.get(timeout=1.0)
                     if wrapper:
@@ -89,23 +97,63 @@ class MessageConsumer:
 
     async def stop(self, drain_timeout: float = 5.0) -> None:
         """Stop workers cooperatively, with a bounded drain deadline."""
+        if self._stopping:
+            await self._stop_complete.wait()
+            return
+        self._stopping = True
+        self._stop_complete.clear()
         self.running = False
-        tasks = [task for task in self.consumer_tasks if task and not task.done()]
-        if tasks:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*tasks, return_exceptions=True),
-                    timeout=max(0.0, float(drain_timeout)),
-                )
-            except asyncio.TimeoutError:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+        self._stop_requested = True
+        try:
+            tasks = [task for task in self.consumer_tasks if task and not task.done()]
+            if tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*tasks, return_exceptions=True),
+                        timeout=max(0.0, float(drain_timeout)),
+                    )
+                except asyncio.TimeoutError:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            self.consumer_tasks.clear()
+            self.consumer_task = None
+
+            pending = [task for task in self._tasks if not task.done()]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._tasks.clear()
+        except asyncio.CancelledError:
+            # Keep the stopping state until cleanup finishes, even if this
+            # caller receives additional cancellation requests.
+            cleanup_task = asyncio.create_task(self._cleanup_cancelled_stop(tasks))
+            while not cleanup_task.done():
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    continue
+            cleanup_task.result()
+            raise
+        finally:
+            self._stopping = False
+            self._stop_complete.set()
+
+    async def _cleanup_cancelled_stop(self, workers: List[asyncio.Task]) -> None:
+        for task in workers:
+            # wait_for/gather may already have delivered the cancellation that
+            # brought stop() into this cleanup path. Do not interrupt a worker
+            # that is performing its own cancellation cleanup.
+            if not task.done() and not task.cancelling():
+                task.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
         self.consumer_tasks.clear()
         self.consumer_task = None
 
         pending = [task for task in self._tasks if not task.done()]
+        for task in pending:
+            task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         self._tasks.clear()
