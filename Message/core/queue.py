@@ -6,7 +6,8 @@
 import asyncio
 import hashlib
 import time
-from typing import Optional, Dict, Set
+from collections import OrderedDict
+from typing import Optional, Dict
 from utils.logger_loguru import get_logger
 
 from ..models.queue_models import MessageWrapper, QueueStats, QueueConfig
@@ -30,8 +31,9 @@ class SimpleMessageQueue:
         self._closed = False
 
         # 去重缓存（可选）
-        self._deduplication_cache: Set[str] = set() if config.enable_deduplication else None
-        self._last_cleanup_time = time.time()
+        self._deduplication_cache: Optional[OrderedDict[str, float]] = (
+            OrderedDict() if config.enable_deduplication else None
+        )
 
     async def put(self, context: Context) -> str:
         """放入消息"""
@@ -48,19 +50,30 @@ class SimpleMessageQueue:
             timestamp=time.time()
         )
 
+        # Expire old keys before checking duplicates. Otherwise, a repeated
+        # message can remain suppressed indefinitely when no new unique message
+        # arrives to trigger the periodic cleanup.
+        if self._deduplication_cache is not None:
+            self._cleanup_deduplication_cache()
+
         # 检查去重
         if self._should_deduplicate(message_wrapper):
             self.logger.debug(f"Message deduplicated: {message_wrapper.message_id}")
             return message_wrapper.message_id
 
         try:
-            await self._queue.put(message_wrapper)
-            self._stats.enqueue()
-            self.logger.debug(f"Message enqueued: {message_wrapper.message_id}")
-            return message_wrapper.message_id
-
+            # put_nowait keeps the capacity check, deduplication check, enqueue,
+            # and cache update atomic within this event loop. A rejected message
+            # must remain retryable with the same upstream message ID.
+            self._queue.put_nowait(message_wrapper)
         except asyncio.QueueFull:
+            self._stats.total_enqueued += 1  # Count the rejected attempt as before.
             raise RuntimeError("Queue is full")
+
+        self._stats.enqueue()
+        self._remember_enqueued_message(message_wrapper)
+        self.logger.debug(f"Message enqueued: {message_wrapper.message_id}")
+        return message_wrapper.message_id
 
     async def get(self, timeout: Optional[float] = None) -> Optional[MessageWrapper]:
         """获取消息"""
@@ -112,20 +125,12 @@ class SimpleMessageQueue:
         self._closed = True
         self.logger.info(f"Queue {self.name} closed")
 
-    def _should_deduplicate(self, wrapper: MessageWrapper) -> bool:
-        """检查是否应该去重
-
-        去重键优先使用消息自身的 msg_id（用于防 WebSocket 重投递同一消息）；
-        缺少 msg_id 时退回 from_uid + 渠道 + 内容，避免不同用户发送相同
-        文本（如“你好”）被误判为重复而丢弃。
-        """
-        # dedup 关闭时缓存为 None；启用时空集合是正常状态，不能提前返回，
-        # 否则首条消息永远进不了缓存、去重形同虚设。
+    def _deduplication_key(self, wrapper: MessageWrapper) -> Optional[str]:
+        """Build the stable key used to detect duplicate incoming messages."""
         if self._deduplication_cache is None:
-            return False
+            return None
 
         msg_id = _context_value(wrapper.context, "msg_id")
-
         if msg_id:
             dedup_key = f"mid:{msg_id}"
         else:
@@ -134,35 +139,60 @@ class SimpleMessageQueue:
             ct = getattr(wrapper.context, "channel_type", None)
             if ct is not None:
                 channel = getattr(ct, "value", str(ct))
-            content_str = str(wrapper.context.content) if wrapper.context.content is not None else ""
+            content_str = (
+                str(wrapper.context.content)
+                if wrapper.context.content is not None
+                else ""
+            )
             dedup_key = f"u:{channel}:{from_uid}:{content_str}"
 
-        key_hash = hashlib.md5(dedup_key.encode("utf-8")).hexdigest()
-        if key_hash in self._deduplication_cache:
-            return True
+        return hashlib.md5(dedup_key.encode("utf-8")).hexdigest()
 
-        # 添加到缓存，并定期清理 + 限制大小避免内存泄漏
-        self._deduplication_cache.add(key_hash)
-        self._cleanup_deduplication_cache()
-        return False
+    def _should_deduplicate(self, wrapper: MessageWrapper) -> bool:
+        """Check the cache without reserving a key for an unaccepted message."""
+        key_hash = self._deduplication_key(wrapper)
+        return key_hash is not None and key_hash in self._deduplication_cache
+
+    def _remember_enqueued_message(self, wrapper: MessageWrapper) -> None:
+        """Remember a message only after the queue has accepted it."""
+        key_hash = self._deduplication_key(wrapper)
+        if key_hash is None:
+            return
+        self._deduplication_cache[key_hash] = time.monotonic()
+        self._enforce_deduplication_capacity()
 
     def _cleanup_deduplication_cache(self):
-        """清理过期的去重缓存，限制最大条目数避免内存泄漏"""
-        current_time = time.time()
-        # 定期清空缓存
-        if current_time - self._last_cleanup_time > self.config.deduplication_window:
-            self._deduplication_cache.clear()
-            self._last_cleanup_time = current_time
-            self.logger.debug("Deduplication cache cleaned (time window)")
+        """Remove keys whose individual deduplication windows have elapsed."""
+        if self._deduplication_cache is None:
             return
 
-        # 限制最大缓存条目数（高并发保护）
+        now = time.monotonic()
+        window = max(0.0, float(self.config.deduplication_window))
+        expired = 0
+        # Entries are inserted in timestamp order; remove only the expired
+        # prefix so a recent message is never evicted with an older batch.
+        while self._deduplication_cache:
+            _, inserted_at = next(iter(self._deduplication_cache.items()))
+            if now - inserted_at <= window:
+                break
+            self._deduplication_cache.popitem(last=False)
+            expired += 1
+
+        if expired:
+            self.logger.debug(f"Deduplication cache expired {expired} old entries")
+        self._enforce_deduplication_capacity()
+
+    def _enforce_deduplication_capacity(self) -> None:
+        """Keep the newest deduplication keys within the memory bound."""
         MAX_DEDUP_ENTRIES = 10000
-        if len(self._deduplication_cache) > MAX_DEDUP_ENTRIES:
-            # 清空一半以平衡内存和去重效果
-            self._deduplication_cache.clear()
-            self._last_cleanup_time = current_time
-            self.logger.warning(f"Deduplication cache exceeded {MAX_DEDUP_ENTRIES} entries, cleared")
+        evicted = 0
+        while len(self._deduplication_cache) > MAX_DEDUP_ENTRIES:
+            self._deduplication_cache.popitem(last=False)
+            evicted += 1
+        if evicted:
+            self.logger.debug(
+                f"Deduplication cache evicted {evicted} oldest entries at capacity"
+            )
 
     async def clear(self):
         """清空队列"""
