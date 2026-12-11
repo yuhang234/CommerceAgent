@@ -69,7 +69,10 @@ class SimpleMessageQueue:
 
         try:
             if timeout == 0:
-                wrapper = self._queue.get_nowait()
+                try:
+                    wrapper = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return None
             elif timeout is not None:
                 wrapper = await asyncio.wait_for(self._queue.get(), timeout)
             else:
