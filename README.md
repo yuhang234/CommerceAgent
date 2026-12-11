@@ -57,7 +57,7 @@ MessageConsumer（固定 worker 池）
 ### 安装
 
 ```bash
-git clone https://github.com/<your-name>/CommerceAgent.git
+git clone https://github.com/yuhang234/CommerceAgent.git
 cd CommerceAgent
 
 uv sync                 # 或 pip install -e .
