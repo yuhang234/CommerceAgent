@@ -1,331 +1,104 @@
-# Agent-Customer 构建脚本使用指南
+# Windows 构建与辅助脚本指南
 
-本文档介绍 `scripts/` 目录下各个构建和使用脚本的详细功能和使用方法。
+本文档以当前仓库的 `pyproject.toml`、PyInstaller spec、Inno Setup 脚本和 GitHub Actions 工作流为准。Windows 发布构建的入口是 `scripts/build_win_exe.py`。
 
-## 📁 目录结构
+## 当前 Windows 发布流程
 
-```
-scripts/
-├── __pycache__/          # Python 缓存目录
-├── build_exe.py          # 完整打包脚本（功能丰富）
-├── build_win_exe.py      # 简化打包脚本（快速构建）
-├── install_playwright.py # Playwright 浏览器安装脚本
-├── capture_pdd_ws.py     # 拼多多客服 WebSocket 抓包（CDP 监听）
-├── decode_pdd_ws.py      # 抓包离线解码，输出可读 JSON
-├── version_info.txt      # Windows 可执行文件版本信息
-└── README.md             # 本使用说明文档
-```
+构建环境：
+- Windows x64
+- Python 3.11
+- 已安装 `uv`
+- Inno Setup 6（脚本可通过 `winget` 尝试安装；也可手动安装并设置 `ISCC` 环境变量）
 
-## 🛠️ 脚本详细说明
+在仓库根目录执行：
 
-### 1. build_exe.py - 完整打包脚本
-
-**功能描述：**
-使用 PyInstaller 将项目打包成独立的 Windows 可执行文件，支持完整的企业级打包功能。
-
-**主要特性：**
-- ✅ 自动设置 Python 虚拟环境
-- ✅ 依赖检查和环境验证
-- ✅ 支持发布和调试模式
-- ✅ 自动创建分发包文件
-- ✅ 生成 NSIS 安装包脚本
-- ✅ 支持清理构建缓存
-- ✅ 详细的错误处理和日志
-
-**使用方法：**
-
-```bash
-# 基本用法
-python scripts/build_exe.py
-
-# 完整参数列表
-python scripts/build_exe.py [选项]
+```powershell
+uv venv --python 3.11 .venv
+uv sync
+.venv\Scripts\python.exe scripts\build_win_exe.py --clean
 ```
 
-**支持的参数：**
-```bash
---python VERSION     # Python 版本，默认 3.11
---mode MODE          # 构建模式：release(默认) 或 debug
---clean              # 构建前清理缓存文件
---installer          # 生成 NSIS 安装包脚本
---check-only         # 仅检查依赖，不执行构建
+脚本会：
+1. 检查 Windows 平台和 `uv`。
+2. 创建虚拟环境（若尚不存在），执行 `uv sync`，并安装 PyInstaller 构建工具。
+3. 使用 `scripts/agent_customer.spec` 构建 `dist/AgentCustomer/` onedir 目录。
+4. 默认调用 Inno Setup 6 编译安装程序。
+
+主要产物：
+- `dist/AgentCustomer/AgentCustomer.exe`：PyInstaller onedir 主程序。
+- `dist/installer/Agent-Customer-Setup-<version>.exe`：可分发的安装程序。
+
+版本号优先读取 `APP_VERSION`，其次读取最近 Git tag（去掉前缀 `v`），均不可用时使用 `0.0.0-dev`。
+
+### 常用参数
+
+| 参数 | 作用 |
+|---|---|
+| `--python 3.11` | 指定创建虚拟环境时使用的 Python 版本 |
+| `--clean` | 构建前删除 `dist/` 和 `build/` |
+| `--skip-installer` | 只生成 PyInstaller onedir 目录，不调用 Inno Setup |
+
+仅构建 onedir：
+
+```powershell
+.venv\Scripts\python.exe scripts\build_win_exe.py --clean --skip-installer
 ```
 
-**使用示例：**
+### Inno Setup 定位
 
-```bash
-# 标准构建
-python scripts/build_exe.py
+构建脚本按以下顺序查找 `ISCC.exe`：
+1. 环境变量 `ISCC` 指定的路径；
+2. `PATH`；
+3. 常见的 Inno Setup 6 用户或 Program Files 安装目录。
 
-# 调试模式构建
-python scripts/build_exe.py --mode debug
+如果未找到且系统有 `winget`，脚本会尝试安装 Inno Setup 6。也可以从 Inno Setup 官方网站手动安装，并将 `ISCC` 设置为实际的 `ISCC.exe` 路径。
 
-# 清理后重新构建
-python scripts/build_exe.py --clean
+安装脚本为 `scripts/installer.iss`。安装程序默认安装到当前用户的 LocalAppData 程序目录，不要求管理员权限。应用配置、数据库、日志和浏览器登录数据存放在用户数据目录；卸载时不应擅自清理这些用户数据。
 
-# 生成安装包脚本
-python scripts/build_exe.py --installer
+## CI 构建与发布
 
-# 仅检查依赖
-python scripts/build_exe.py --check-only
+工作流：`.github/workflows/build-windows.yml`。
 
-# 完整构建流程（推荐）
-python scripts/build_exe.py --clean --installer
-```
+- 可通过 GitHub Actions 的 `workflow_dispatch` 手动触发。
+- 推送 `v*` 标签时触发构建，并在成功后创建 GitHub Release。
+- 工作流使用 Windows Runner、Python 3.11、`uv sync`、编译检查和完整 unittest，然后构建安装程序并上传 Artifact。
+- 标签触发时，工作流将标签名作为 `APP_VERSION` 传给构建脚本。
 
-**输出文件：**
-- `dist/AgentCustomer.exe` - 主程序
-- `dist/temp/` - 临时文件目录
-- `dist/README.txt` - 用户说明
-- `dist/run.bat` - Windows 批处理启动脚本
-- `dist/config.json` - 配置文件模板
-- `installer.nsi` - NSIS 安装包脚本（如果使用 --installer）
+PR 的常规验证使用另一个工作流：`.github/workflows/pull-request-tests.yml`。它执行锁定依赖安装、`compileall` 和完整 unittest，不构建安装包。
 
-**前置要求：**
-- 安装 `uv` 包管理器
-- Windows 操作系统
-- 项目根目录必须包含：
-  - `app.py`
-  - `config.json`
-  - `icon/icon.ico`
-  - `scripts/agent_customer.spec` (当前不存在，需要创建)
-  - `requirements.txt`
+## 其他脚本
 
----
+### `install_playwright.py`
 
-### 2. build_win_exe.py - 简化打包脚本
+这是独立的 Playwright 浏览器安装辅助脚本，不是当前 Windows 安装包构建流程的必需步骤。它会安装 Chromium、Firefox，并尝试安装系统依赖；开发环境的浏览器目录为项目根目录下的 `.browsers/`，冻结程序环境则使用可执行文件旁的 `ms-playwright/`。
 
-**功能描述：**
-快速构建 Windows 可执行文件的简化版本，适合快速测试和开发。
+运行前请确认网络、磁盘空间及目标平台的浏览器系统依赖条件。该脚本会访问外部站点进行浏览器安装和简单连通性验证。
 
-**主要特性：**
-- ⚡ 快速构建，最小化配置
-- 🔧 基础环境检查
-- 📦 外置浏览器模式（减小包体积）
+### 抓包与解码
 
-**使用方法：**
+- `capture_pdd_ws.py`：在已登录的浏览器会话中捕获拼多多 WebSocket 帧。
+- `decode_pdd_ws.py`：离线解码捕获文件，不负责建立网络连接。
 
-```bash
-# 基本构建
-python scripts/build_win_exe.py
+抓包文件可能包含买家昵称、商品信息和会话内容。即使脚本对部分令牌做了脱敏，也应将原始文件视为敏感业务数据；分享前先检查并按需脱敏，不要提交到仓库。
 
-# 指定 Python 版本
-python scripts/build_win_exe.py --python 3.11
-```
+## 关于 `build_exe.py`
 
-**输出文件：**
-- `dist/AgentCustomer.exe` - 可执行文件
+`scripts/build_exe.py` 是历史打包脚本，包含旧的 NSIS 流程和旧分发命名。当前 README 与 Windows CI 使用的是 `build_win_exe.py` + `installer.iss` 的 Inno Setup 流程。除非正在维护旧流程，否则新构建和发布请使用 `build_win_exe.py`；不要将旧脚本中的参数、产物名称或 NSIS 步骤当作当前发布说明。
 
-**前置要求：**
-- 安装 `uv` 包管理器
-- 项目基础依赖文件
+## 常见问题
 
----
+**找不到 uv**
 
-### 3. install_playwright.py - Playwright 浏览器安装脚本
+安装 uv 后重新打开终端，并确认 `uv --version` 可执行。
 
-**功能描述：**
-自动安装 Playwright 浏览器二进制文件和系统依赖，支持开发和打包环境。
+**找不到 Inno Setup 编译器**
 
-**主要特性：**
-- 🌐 自动安装 Chromium 和 Firefox
-- 🔧 安装系统依赖
-- ✅ 安装验证和测试
-- 📂 智能路径检测
+安装 Inno Setup 6，或将 `ISCC` 环境变量指向 `ISCC.exe`。只需要 onedir 时可使用 `--skip-installer`。
 
-**使用方法：**
+**找不到 PyInstaller 产物**
 
-```bash
-# 安装所有浏览器
-python scripts/install_playwright.py
-```
+检查构建日志和 `scripts/agent_customer.spec`，确认依赖安装完成、构建过程无错误，再检查 `dist/AgentCustomer/`。
 
-**安装内容：**
-1. **Chromium 浏览器** - 主要用于 Web 自动化
-2. **Firefox 浏览器** - 备用浏览器选择
-3. **系统依赖** - 浏览器运行所需的系统库
+**不要把配置或运行数据打入安装包**
 
-**安装路径：**
-- 开发环境：`.browsers/`
-- 打包环境：可执行文件同目录的 `ms-playwright/`
-
-**验证功能：**
-脚本会自动测试浏览器是否能正常启动并访问网页。
-
----
-
-### 4. version_info.txt - 版本信息配置
-
-**功能描述：**
-Windows 可执行文件的版本信息配置文件，用于 PyInstaller 打包。
-
-**包含信息：**
-- 公司名称：Agent-Customer
-- 文件描述：电商AI客服助手
-- 版本号：0.1.0.0
-- 版权信息：Copyright (C) 2025 Agent-Customer Team
-- 产品名称：Agent-Customer
-
-**修改方法：**
-如需修改版本信息，请编辑相应字段：
-```python
-StringStruct(u'FileVersion', u'0.1.0.0'),  # 修改版本号
-StringStruct(u'CompanyName', u'你的公司名'),  # 修改公司名
-```
-
----
-
-### 5. capture_pdd_ws.py - 拼多多 WebSocket 抓包
-
-**功能描述：**
-复用项目已有的 Playwright 持久化登录态（`user_data/`），在真实浏览器会话里通过
-CDP 监听 `wss://*-ws.pinduoduo.com/` 的全部帧，落盘为 JSONL。
-
-**使用示例：**
-```bash
-# 列出数据库里的拼多多账号
-python scripts/capture_pdd_ws.py --list
-
-# 抓 10 分钟（窗口打开后如会话过期，手动登录一次即可）
-python scripts/capture_pdd_ws.py --account <shop_id>:<user_id> --duration 600
-```
-
-脚本会先等 WebSocket 真正建立再开始计时，避免把抓包时长浪费在人工登录上。
-抓包文件含买家昵称、商品信息等业务数据（`access_token` 会自动脱敏），分享前请自查。
-
-### 6. decode_pdd_ws.py - 抓包离线解码
-
-**功能描述：**
-把抓包 JSONL 解码成可读格式：拆开 16 字节帧头 + protobuf 体，并解开
-`titan.notifyDataLite` 的通知负载（大块 gzip / 小块明文两种变体），
-还原内嵌 JSON，同时关联「通知 ↔ ACK」。
-
-**使用示例：**
-```bash
-python scripts/decode_pdd_ws.py temp/pdd_ws_20260920_163006.jsonl
-```
-
-输出到 `temp/decoded/`：
-
-- `<名字>.decoded.json` —— 逐帧完整解码（含帧头、方法名、序号）
-- `<名字>.messages.json` —— 只含聊天消息，按时间排序
-
-解码器不联网、不依赖 DI 容器，纯离线分析。
-
-抓包得到的完整接口清单（WS 命令、HTTP 端点、错误码、消息类型）整理在
-`docs/reference/pinduoduo-chat-protocol.md`。
-
----
-
-## 🔄 构建流程推荐
-
-### 开发阶段
-```bash
-# 1. 首次设置
-python scripts/install_playwright.py
-
-# 2. 快速测试构建
-python scripts/build_win_exe.py
-```
-
-### 发布阶段
-```bash
-# 1. 检查依赖
-python scripts/build_exe.py --check-only
-
-# 2. 完整构建
-python scripts/build_exe.py --clean --installer
-
-# 3. 生成安装包（使用 NSIS）
-# 打开 installer.nsi 文件，使用 NSIS 编译器生成安装包
-```
-
-### 调试阶段
-```bash
-# 调试模式构建
-python scripts/build_exe.py --mode debug --clean
-```
-
----
-
-## ⚠️ 注意事项
-
-### 依赖问题
-- 确保所有必要的文件都存在于项目根目录
-- `agent_customer.spec` 文件当前不存在，需要先创建
-- 网络连接问题可能影响 Playwright 浏览器下载
-
-### 构建问题
-- 构建过程可能需要几分钟时间
-- 如果构建失败，尝试使用 `--clean` 参数清理缓存
-- 杀毒软件可能误报，需要添加白名单
-
-### 平台支持
-- 构建脚本主要针对 Windows 平台设计
-- 在其他平台运行可能需要修改路径和命令
-
-### 包大小
-- 外置浏览器模式可显著减小可执行文件体积
-- 用户需要单独安装浏览器或使用系统浏览器
-
----
-
-## 🛠️ 故障排除
-
-### 常见错误及解决方案
-
-**1. uv 命令未找到**
-```bash
-# 解决方案：安装 uv
-pip install uv
-```
-
-**2. 找不到 agent_customer.spec 文件**
-```bash
-# 需要先创建 PyInstaller spec 文件
-# 可以使用以下命令生成模板：
-pyi-makespec app.py --onefile --windowed --name AgentCustomer
-```
-
-**3. Playwright 浏览器安装失败**
-```bash
-# 检查网络连接
-# 手动设置代理（如果需要）
-set PLAYWRIGHT_DOWNLOAD_HOST=https://playwright.azureedge.net
-python scripts/install_playwright.py
-```
-
-**4. 构建失败：找不到图标文件**
-```bash
-# 确保图标文件存在
-icon/icon.ico
-```
-
-**5. 可执行文件运行报错**
-```bash
-# 检查依赖是否完整
-# 使用调试模式查看详细错误
-python scripts/build_exe.py --mode debug
-```
-
----
-
-## 📝 开发者信息
-
-- **项目名称：** Agent-Customer
-- **版本：** 0.1.0
-- **描述：** 电商AI客服助手
-- **主要技术栈：** Python, PyQt6, Playwright, OpenAI, LanceDB
-
----
-
-## 📞 技术支持
-
-如果遇到问题：
-1. 查看本文档的故障排除部分
-2. 检查项目的 GitHub Issues
-3. 提交新的 Issue 并包含详细错误信息
-
----
-
-*最后更新：2025年12月*
+配置可能包含 LLM API Key；数据库和浏览器 Profile 可能包含会话或登录凭据。当前 Inno Setup 脚本不把运行时 `config.json` 放入安装包，维护构建流程时也必须保持这一边界。
