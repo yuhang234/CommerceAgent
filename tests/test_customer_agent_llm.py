@@ -179,8 +179,8 @@ class CustomerAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         contexts = [
             customer_agent_module.Context.create_pinduoduo_context(
                 content=f"merchant message {index}",
-                from_uid="customer-1",
-                to_uid="merchant-1",
+                from_uid="merchant-1",
+                to_uid="customer-1",
                 shop_id="shop-1",
                 user_id="account-1",
                 origin="merchant",
