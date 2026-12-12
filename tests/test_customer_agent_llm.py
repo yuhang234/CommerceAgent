@@ -148,5 +148,57 @@ class CustomerAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(calls[0]["use_tools"])
 
 
+    async def test_record_context_serializes_concurrent_writes_for_one_conversation(self):
+        import threading
+        import time
+
+        class TrackingSession:
+            def __init__(self):
+                self.active = 0
+                self.max_active = 0
+                self.guard = threading.Lock()
+                self.messages = []
+
+            def add_message(self, **kwargs):
+                with self.guard:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                try:
+                    time.sleep(0.03)
+                    self.messages.append(kwargs)
+                    return True
+                finally:
+                    with self.guard:
+                        self.active -= 1
+
+        agent = object.__new__(CustomerAgent)
+        agent._is_initialized = True
+        agent._conversation_locks = {}
+        agent._session_manager = TrackingSession()
+        contexts = [
+            customer_agent_module.Context.create_pinduoduo_context(
+                content=f"merchant message {index}",
+                from_uid="customer-1",
+                to_uid="merchant-1",
+                shop_id="shop-1",
+                user_id="account-1",
+                origin="merchant",
+            )
+            for index in range(2)
+        ]
+
+        results = await asyncio.gather(
+            *(agent.record_context(context) for context in contexts)
+        )
+
+        self.assertEqual(results, [True, True])
+        self.assertEqual(agent._session_manager.max_active, 1)
+        self.assertEqual(len(agent._session_manager.messages), 2)
+        self.assertEqual(
+            {message["session_id"] for message in agent._session_manager.messages},
+            {agent._conversation_session_id(contexts[0])},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
