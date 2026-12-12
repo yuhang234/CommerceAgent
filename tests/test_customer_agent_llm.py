@@ -260,5 +260,64 @@ class CustomerAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_conversation_lock_registry_reclaims_idle_entries(self):
+        class TrackingSession:
+            def add_message(self, **kwargs):
+                return True
+
+        agent = object.__new__(CustomerAgent)
+        agent._is_initialized = True
+        agent._conversation_locks = {}
+        agent._session_manager = TrackingSession()
+
+        for index in range(100):
+            context = customer_agent_module.Context.create_pinduoduo_context(
+                content=f"merchant message {index}",
+                from_uid="merchant-1",
+                to_uid=f"customer-{index}",
+                shop_id="shop-1",
+                user_id="account-1",
+                origin="merchant",
+            )
+            self.assertTrue(await agent.record_context(context))
+
+        self.assertEqual(agent._conversation_locks, {})
+
+    async def test_cancelled_waiter_keeps_shared_lock_until_holder_exits(self):
+        agent = object.__new__(CustomerAgent)
+        agent._conversation_locks = {}
+        holder_started = asyncio.Event()
+        release_holder = asyncio.Event()
+
+        async def hold_lock():
+            async with agent._conversation_lock("conversation-1"):
+                holder_started.set()
+                await release_holder.wait()
+
+        holder = asyncio.create_task(hold_lock())
+        await asyncio.wait_for(holder_started.wait(), timeout=1)
+        entry = agent._conversation_locks["conversation-1"]
+
+        async def wait_for_lock():
+            async with agent._conversation_lock("conversation-1"):
+                return None
+
+        waiter = asyncio.create_task(wait_for_lock())
+        await asyncio.sleep(0)
+        self.assertIs(agent._conversation_locks["conversation-1"], entry)
+        self.assertEqual(entry.users, 2)
+
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
+
+        self.assertIs(agent._conversation_locks["conversation-1"], entry)
+        self.assertEqual(entry.users, 1)
+
+        release_holder.set()
+        await holder
+        self.assertEqual(agent._conversation_locks, {})
+
+
 if __name__ == "__main__":
     unittest.main()
