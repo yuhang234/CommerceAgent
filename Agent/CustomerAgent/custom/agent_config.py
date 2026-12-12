@@ -70,6 +70,10 @@ class AgentConfig:
 
     def validate(self) -> bool:
         """验证配置有效性"""
+        if type(self.max_loops) is not int or self.max_loops <= 0:
+            logger.error("Agent max_loops must be a positive integer")
+            return False
+
         try:
             self.profile
             return True
