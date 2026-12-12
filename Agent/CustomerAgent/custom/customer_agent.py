@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any, Dict, List, Optional
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from Agent.bot import Bot
 
@@ -52,6 +54,14 @@ from Agent.CustomerAgent.custom.tool_executor import ToolExecutor, ToolResult
 from utils.llm_transport import LLMErrorCategory
 
 logger = get_logger("CustomerAgent")
+
+
+@dataclass
+class _ConversationLockEntry:
+    """A per-conversation lock retained while holders or waiters reference it."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
 
 
 class CustomerAgent(Bot):
@@ -110,7 +120,7 @@ class CustomerAgent(Bot):
         self._session_manager: Optional[SessionManager] = None
         self._tools: List[Dict[str, Any]] = []
         self._initialize_lock = asyncio.Lock()
-        self._conversation_locks: Dict[str, asyncio.Lock] = {}
+        self._conversation_locks: Dict[str, _ConversationLockEntry] = {}
         self._fallback_session_id = f"fallback_{uuid.uuid4().hex}"
 
         logger.info("CustomerAgent 实例创建成功")
@@ -186,11 +196,31 @@ class CustomerAgent(Bot):
             )
             return False
 
+    @asynccontextmanager
+    async def _conversation_lock(self, session_id: str) -> AsyncIterator[None]:
+        """Serialize one conversation and reclaim its lock when no task uses it.
+
+        The reference count includes both the current holder and queued waiters,
+        so an entry cannot be removed and recreated while another task is
+        waiting on the same lock.
+        """
+        entry = self._conversation_locks.get(session_id)
+        if entry is None:
+            entry = _ConversationLockEntry()
+            self._conversation_locks[session_id] = entry
+        entry.users += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and self._conversation_locks.get(session_id) is entry:
+                del self._conversation_locks[session_id]
+
     async def async_reply(self, query: str, context: Context = None) -> Reply:
         """Reply serially per customer conversation."""
         session_id = self._session_id(context, query)
-        lock = self._conversation_locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
+        async with self._conversation_lock(session_id):
             return await self._async_reply_unlocked(query, context, session_id)
 
     async def close(self) -> None:
@@ -491,9 +521,8 @@ class CustomerAgent(Bot):
         session_id = self._conversation_session_id(context)
         # Share the same per-conversation lock as async_reply so merchant-side
         # context writes cannot interleave with a buyer turn's history updates.
-        lock = self._conversation_locks.setdefault(session_id, asyncio.Lock())
         try:
-            async with lock:
+            async with self._conversation_lock(session_id):
                 return await asyncio.to_thread(
                     self._session_manager.add_message,
                     session_id=session_id,
