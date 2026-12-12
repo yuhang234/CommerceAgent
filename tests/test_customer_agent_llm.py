@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -146,6 +147,117 @@ class CustomerAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await agent._compress_with_llm("session-1")
         self.assertEqual(calls[0]["tool_choice"], "none")
         self.assertFalse(calls[0]["use_tools"])
+
+
+    async def test_record_context_serializes_concurrent_writes_for_one_conversation(self):
+        import threading
+        import time
+
+        class TrackingSession:
+            def __init__(self):
+                self.active = 0
+                self.max_active = 0
+                self.guard = threading.Lock()
+                self.messages = []
+
+            def add_message(self, **kwargs):
+                with self.guard:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                try:
+                    time.sleep(0.03)
+                    self.messages.append(kwargs)
+                    return True
+                finally:
+                    with self.guard:
+                        self.active -= 1
+
+        agent = object.__new__(CustomerAgent)
+        agent._is_initialized = True
+        agent._conversation_locks = {}
+        agent._session_manager = TrackingSession()
+        contexts = [
+            customer_agent_module.Context.create_pinduoduo_context(
+                content=f"merchant message {index}",
+                from_uid="merchant-1",
+                to_uid="customer-1",
+                shop_id="shop-1",
+                user_id="account-1",
+                origin="merchant",
+            )
+            for index in range(2)
+        ]
+
+        results = await asyncio.gather(
+            *(agent.record_context(context) for context in contexts)
+        )
+
+        self.assertEqual(results, [True, True])
+        self.assertEqual(agent._session_manager.max_active, 1)
+        self.assertEqual(len(agent._session_manager.messages), 2)
+        self.assertEqual(
+            {message["session_id"] for message in agent._session_manager.messages},
+            {agent._conversation_session_id(contexts[0])},
+        )
+
+
+    async def test_record_context_waits_for_active_buyer_reply_on_same_conversation(self):
+        class TrackingSession:
+            def __init__(self):
+                self.messages = []
+
+            def add_message(self, **kwargs):
+                self.messages.append(kwargs)
+                return True
+
+        agent = object.__new__(CustomerAgent)
+        agent._is_initialized = True
+        agent._conversation_locks = {}
+        agent._session_manager = TrackingSession()
+        reply_started = asyncio.Event()
+        release_reply = asyncio.Event()
+
+        async def active_reply(query, context, session_id):
+            reply_started.set()
+            await release_reply.wait()
+            return "reply complete"
+
+        agent._async_reply_unlocked = active_reply
+        buyer_context = customer_agent_module.Context.create_pinduoduo_context(
+            content="buyer question",
+            from_uid="customer-1",
+            to_uid="merchant-1",
+            shop_id="shop-1",
+            user_id="account-1",
+            origin="buyer",
+        )
+        merchant_context = customer_agent_module.Context.create_pinduoduo_context(
+            content="merchant product card",
+            from_uid="merchant-1",
+            to_uid="customer-1",
+            shop_id="shop-1",
+            user_id="account-1",
+            origin="merchant",
+        )
+
+        reply_task = asyncio.create_task(agent.async_reply("buyer question", buyer_context))
+        await asyncio.wait_for(reply_started.wait(), timeout=1)
+        context_task = asyncio.create_task(agent.record_context(merchant_context))
+        await asyncio.sleep(0)
+
+        self.assertFalse(context_task.done())
+        self.assertEqual(agent._session_manager.messages, [])
+
+        release_reply.set()
+        reply_result, context_result = await asyncio.gather(reply_task, context_task)
+
+        self.assertEqual(reply_result, "reply complete")
+        self.assertTrue(context_result)
+        self.assertEqual(len(agent._session_manager.messages), 1)
+        self.assertEqual(
+            agent._session_manager.messages[0]["session_id"],
+            agent._session_id(buyer_context, "buyer question"),
+        )
 
 
 if __name__ == "__main__":

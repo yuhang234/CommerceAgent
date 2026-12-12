@@ -489,13 +489,17 @@ class CustomerAgent(Bot):
             return False
 
         session_id = self._conversation_session_id(context)
+        # Share the same per-conversation lock as async_reply so merchant-side
+        # context writes cannot interleave with a buyer turn's history updates.
+        lock = self._conversation_locks.setdefault(session_id, asyncio.Lock())
         try:
-            return await asyncio.to_thread(
-                self._session_manager.add_message,
-                session_id=session_id,
-                role=self._context_role(context),
-                content=content,
-            )
+            async with lock:
+                return await asyncio.to_thread(
+                    self._session_manager.add_message,
+                    session_id=session_id,
+                    role=self._context_role(context),
+                    content=content,
+                )
         except Exception as exc:
             logger.warning(
                 f"record_context failed: error_type={type(exc).__name__}"
