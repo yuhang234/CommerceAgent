@@ -318,6 +318,41 @@ class CustomerAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await holder
         self.assertEqual(agent._conversation_locks, {})
 
+    async def test_initialization_failure_closes_partially_created_resources(self):
+        profile_config = AgentConfig(
+            provider="deepseek", model_name="deepseek-chat", api_key="test-key", api_base=""
+        )
+
+        class FakeClient:
+            instances = []
+            def __init__(self, **kwargs):
+                self.tools = []
+                self.closed = False
+                FakeClient.instances.append(self)
+            async def initialize(self):
+                return None
+            async def close(self):
+                self.closed = True
+
+        fake_session = mock.Mock()
+        with mock.patch.object(
+            customer_agent_module.AgentConfig, "load_from_config", return_value=profile_config
+        ), mock.patch.object(
+            customer_agent_module, "LLMClient", FakeClient
+        ), mock.patch.object(
+            customer_agent_module, "SessionManager", return_value=fake_session
+        ), mock.patch.object(
+            customer_agent_module, "get_tools_for_llm", side_effect=RuntimeError("tool registry failed")
+        ):
+            agent = CustomerAgent()
+            self.assertFalse(await agent.initialize_async())
+
+        self.assertTrue(FakeClient.instances[0].closed)
+        fake_session.dispose.assert_called_once_with()
+        self.assertIsNone(agent._llm_client)
+        self.assertIsNone(agent._session_manager)
+        self.assertFalse(agent._is_initialized)
+
 
 if __name__ == "__main__":
     unittest.main()
