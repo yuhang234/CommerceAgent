@@ -191,6 +191,35 @@ class CustomerAgent(Bot):
             return True
 
         except Exception as e:
+            # Roll back resources created before a later initialization step failed.
+            # Do not call close(): the caller holds _initialize_lock.
+            llm_client = self._llm_client
+            session_manager = self._session_manager
+            self._llm_client = None
+            self._session_manager = None
+            self._message_builder = None
+            self._tool_executor = None
+            self._active_profile = None
+            self._tools = []
+            self._is_initialized = False
+
+            if llm_client is not None:
+                try:
+                    await llm_client.close()
+                except Exception as cleanup_error:
+                    logger.warning(
+                        "LLM client rollback failed: "
+                        f"error_type={type(cleanup_error).__name__}"
+                    )
+            if session_manager is not None:
+                try:
+                    await asyncio.to_thread(session_manager.dispose)
+                except Exception as cleanup_error:
+                    logger.warning(
+                        "session manager rollback failed: "
+                        f"error_type={type(cleanup_error).__name__}"
+                    )
+
             logger.error(
                 f"CustomerAgent 初始化失败: error_type={type(e).__name__}"
             )
