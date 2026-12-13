@@ -608,6 +608,8 @@ class CustomerAgent(Bot):
                 logger.error(
                     f"生成摘要失败: error_type={type(e).__name__}"
                 )
-                return "[摘要生成失败]"
+                # Propagate failure so SessionManager can preserve the original
+                # history instead of treating a placeholder as a valid summary.
+                raise
 
         await self._session_manager.compress_history(session_id, summary_llm)
