@@ -149,6 +149,34 @@ class CustomerAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(calls[0]["use_tools"])
 
 
+    async def test_summary_failure_preserves_original_history(self):
+        class FailingClient:
+            async def chat(self, messages, **kwargs):
+                raise RuntimeError("summary provider unavailable")
+
+        with TemporaryDirectory() as directory:
+            session = SessionManager(
+                str(Path(directory) / "session.db"), retain_count=1
+            )
+            try:
+                for index in range(4):
+                    self.assertTrue(session.add_message(
+                        "session-1", "user", f"message-{index}"
+                    ))
+                before = session.get_history("session-1")
+
+                agent = object.__new__(CustomerAgent)
+                agent._llm_client = FailingClient()
+                agent._session_manager = session
+
+                await agent._compress_with_llm("session-1")
+
+                self.assertEqual(session.get_history("session-1"), before)
+                self.assertEqual(session.get_message_count("session-1"), 4)
+            finally:
+                session.dispose()
+
+
     async def test_record_context_serializes_concurrent_writes_for_one_conversation(self):
         import threading
         import time
