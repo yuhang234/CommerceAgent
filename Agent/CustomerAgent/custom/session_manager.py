@@ -5,10 +5,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import json
 import sqlite3
 import uuid
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Literal
@@ -180,6 +182,7 @@ class SessionManager:
         Base.metadata.create_all(self.engine)
 
         self._token_estimator = TokenEstimator(model_name=model_name)
+        self._compression_locks = weakref.WeakValueDictionary()
         logger.info(
             f"SessionManager 初始化完成: db={self.db_path}, "
             f"threshold={self.threshold}, retain={retain_count}"
@@ -341,94 +344,112 @@ class SessionManager:
                         changed = True
         return safe_start
 
-    async def compress_history(
-        self,
-        session_id: str,
-        llm_callable,  # 可调用的 LLM 函数，接收消息列表返回摘要字符串
-    ) -> bool:
-        """
-        压缩会话历史：保留最近 N 条 + 生成摘要
-
-        Args:
-            session_id: 会话 ID
-            llm_callable: 接受 messages 列表，返回摘要字符串的可调用对象
-
-        Returns:
-            压缩是否成功
-        """
+    def _load_compression_snapshot(self, session_id: str):
+        """Read a stable compression snapshot and close its DB session."""
         session = self._session()
         try:
-            # 1. 获取全部历史
             messages = session.query(AgentMessage).filter(
                 AgentMessage.session_id == session_id
             ).order_by(AgentMessage.timestamp.asc(), AgentMessage.id.asc()).all()
-
             if len(messages) <= self.retain_count + 1:
-                logger.debug(f"消息数量 {len(messages)} 未达到压缩阈值，跳过")
-                return False
+                return None
 
-            # 2. Keep assistant tool-call messages together with their tool results.
-            retain_start = self._safe_retain_start(messages, len(messages) - self.retain_count)
+            retain_start = self._safe_retain_start(
+                messages, len(messages) - self.retain_count
+            )
             old_messages = messages[:retain_start]
             retain_messages = messages[retain_start:]
-
-            # The safe boundary may move to the beginning when a tool-call
-            # group spans the whole history. In that case there is nothing
-            # to summarize or delete; avoid adding a summary without reducing
-            # the history, which would otherwise trigger repeated compression.
             if not old_messages:
-                logger.debug("没有可安全压缩的旧消息，跳过")
+                return None
+
+            return {
+                "ids": [message.id for message in old_messages],
+                "summary_input": [
+                    {"role": message.role, "content": message.content}
+                    for message in old_messages
+                ],
+                "delete_count": len(old_messages),
+                "retain_count": len(retain_messages),
+                "summary_timestamp": retain_messages[0].timestamp
+                - timedelta(microseconds=1),
+            }
+        finally:
+            session.close()
+
+    def _commit_compression_snapshot(self, session_id: str, snapshot, summary):
+        """Commit only rows from the snapshot; messages added during LLM work survive."""
+        session = self._session()
+        try:
+            old_messages = session.query(AgentMessage).filter(
+                AgentMessage.session_id == session_id,
+                AgentMessage.id.in_(snapshot["ids"]),
+            ).all()
+            if len(old_messages) != len(snapshot["ids"]):
+                # The snapshot was changed by another writer; do not create a
+                # summary that no longer describes the rows being removed.
                 session.rollback()
                 return False
 
-            # 3. 生成摘要
-            summary_input = [
-                {
-                    "role": msg.role,
-                    "content": msg.content,
-                }
-                for msg in old_messages
-            ]
+            for message in old_messages:
+                session.delete(message)
 
-            try:
-                summary = await llm_callable(summary_input)
-            except Exception as e:
-                logger.error(f"生成摘要失败: error_type={type(e).__name__}")
-                # Never delete history when the summary is unavailable.
-                session.rollback()
-                return False
-
-            # 4. 删除旧消息
-            for msg in old_messages:
-                session.delete(msg)
-
-            # 5. 在顶部插入不可信摘要消息
-            summary_timestamp = retain_messages[0].timestamp - timedelta(microseconds=1)
-            summary_msg = AgentMessage(
+            session.add(AgentMessage(
                 session_id=session_id,
-                # A model-generated summary is conversation data, never a new
-                # system instruction. MessageBuilder renders this role with a
-                # user-level safety wrapper.
                 role="summary",
                 content=str(summary),
                 tool_call_id=None,
-                timestamp=summary_timestamp,
-            )
-            session.add(summary_msg)
-
-            # 6. 更新保留消息的时间戳（保持顺序）
-            # 保留消息已经在数据库中，无需移动
-
+                timestamp=snapshot["summary_timestamp"],
+            ))
             session.commit()
-            logger.info(
-                f"压缩完成: session={session_id}, "
-                f"删除={len(old_messages)} 条, 保留={len(retain_messages)} 条"
-            )
             return True
-
-        except SQLAlchemyError as e:
+        except SQLAlchemyError as exc:
             session.rollback()
-            logger.error(f"压缩历史失败: error_type={type(e).__name__}")
+            logger.error(f"压缩历史失败: error_type={type(exc).__name__}")
             return False
         finally:
             session.close()
+
+    async def compress_history(
+        self,
+        session_id: str,
+        llm_callable,
+    ) -> bool:
+        """Compress a conversation without holding a DB session during LLM I/O."""
+        lock = self._compression_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            try:
+                snapshot = await asyncio.to_thread(
+                    self._load_compression_snapshot, session_id
+                )
+            except SQLAlchemyError as exc:
+                logger.error(f"读取压缩快照失败: error_type={type(exc).__name__}")
+                return False
+
+            if not snapshot:
+                logger.debug("没有可安全压缩的旧消息，跳过")
+                return False
+
+            try:
+                summary = await llm_callable(snapshot["summary_input"])
+            except Exception as exc:
+                logger.error(f"生成摘要失败: error_type={type(exc).__name__}")
+                return False
+
+            try:
+                compressed = await asyncio.to_thread(
+                    self._commit_compression_snapshot,
+                    session_id,
+                    snapshot,
+                    summary,
+                )
+            except SQLAlchemyError as exc:
+                logger.error(f"提交压缩快照失败: error_type={type(exc).__name__}")
+                return False
+
+            if compressed:
+                logger.info(
+                    f"压缩完成: session={session_id}, "
+                    f"删除={snapshot['delete_count']} 条, "
+                    f"保留={snapshot['retain_count']} 条"
+                )
+            return compressed

@@ -105,5 +105,91 @@ class CompressionNoOpIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 manager.dispose()
 
 
+class CompressionDatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_database_session_is_closed_while_summary_is_awaited(self):
+        with TemporaryDirectory() as directory:
+            manager = SessionManager(
+                str(Path(directory) / "sessions.db"), retain_count=2
+            )
+            try:
+                session_id = "session-release-before-llm"
+                for index in range(5):
+                    manager.add_message(session_id, "user", f"message-{index}")
+
+                # The snapshot helper must return plain data, not ORM instances.
+                snapshot = await __import__("asyncio").to_thread(
+                    manager._load_compression_snapshot, session_id
+                )
+                self.assertEqual(len(snapshot["ids"]), 3)
+                self.assertTrue(all(
+                    isinstance(item, dict) for item in snapshot["summary_input"]
+                ))
+
+                started = __import__("asyncio").Event()
+                release = __import__("asyncio").Event()
+
+                async def summarize(messages):
+                    started.set()
+                    await release.wait()
+                    manager.add_message(session_id, "user", "arrived-during-summary")
+                    return "summary"
+
+                task = __import__("asyncio").create_task(
+                    manager.compress_history(session_id, summarize)
+                )
+                await started.wait()
+                # A separate DB operation must remain usable during LLM I/O.
+                self.assertTrue(manager.add_message(
+                    "other-session", "user", "database-remains-available"
+                ))
+                release.set()
+                self.assertTrue(await task)
+
+                history = manager.get_history(session_id)
+                self.assertIn(
+                    "arrived-during-summary",
+                    [item["content"] for item in history],
+                )
+                self.assertEqual(
+                    [item["role"] for item in history].count("summary"), 1
+                )
+            finally:
+                manager.dispose()
+
+    async def test_concurrent_compressions_are_serialized(self):
+        with TemporaryDirectory() as directory:
+            manager = SessionManager(
+                str(Path(directory) / "sessions.db"), retain_count=2
+            )
+            try:
+                session_id = "concurrent-compression"
+                for index in range(6):
+                    manager.add_message(session_id, "user", f"message-{index}")
+                started = __import__("asyncio").Event()
+                release = __import__("asyncio").Event()
+                calls = []
+
+                async def summarize(messages):
+                    calls.append(messages)
+                    if len(calls) == 1:
+                        started.set()
+                        await release.wait()
+                    return "summary"
+
+                first = __import__("asyncio").create_task(
+                    manager.compress_history(session_id, summarize)
+                )
+                await started.wait()
+                second = __import__("asyncio").create_task(
+                    manager.compress_history(session_id, summarize)
+                )
+                release.set()
+                results = await __import__("asyncio").gather(first, second)
+                self.assertEqual(results.count(True), 1)
+                self.assertLessEqual(len(calls), 2)
+            finally:
+                manager.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()
