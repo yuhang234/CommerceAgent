@@ -10,6 +10,7 @@ import os
 import json
 import sqlite3
 import uuid
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Literal
@@ -181,7 +182,7 @@ class SessionManager:
         Base.metadata.create_all(self.engine)
 
         self._token_estimator = TokenEstimator(model_name=model_name)
-        self._compression_locks: Dict[str, asyncio.Lock] = {}
+        self._compression_locks = weakref.WeakValueDictionary()
         logger.info(
             f"SessionManager 初始化完成: db={self.db_path}, "
             f"threshold={self.threshold}, retain={retain_count}"

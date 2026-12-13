@@ -116,7 +116,6 @@ class CompressionDatabaseLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 for index in range(5):
                     manager.add_message(session_id, "user", f"message-{index}")
 
-                session_closed = unittest.mock.Mock(wraps=manager._session)
                 # The snapshot helper must return plain data, not ORM instances.
                 snapshot = await __import__("asyncio").to_thread(
                     manager._load_compression_snapshot, session_id
