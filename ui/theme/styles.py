@@ -243,7 +243,7 @@ def qss_for(role: str, **kwargs) -> str:
         QFrame.StatCard {{
             background-color: {p.surface};
             border: 1px solid {p.border};
-            border-radius: {Radius.LG}px;
+            border-radius: {Radius.XL}px;
             padding: 12px 16px;
         }}
         """
