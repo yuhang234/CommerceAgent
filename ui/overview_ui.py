@@ -243,7 +243,7 @@ class OverviewUI(QFrame):
         """构建单个状态卡片"""
         card = QFrame(self)
         card.setObjectName("StatCard")
-        card.setMinimumHeight(104)
+        card.setMinimumHeight(116)
         card.setProperty("statKey", key)
         if route:
             card.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -252,8 +252,8 @@ class OverviewUI(QFrame):
             )
 
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(Spacing.MD, Spacing.SM, Spacing.MD, Spacing.SM)
-        layout.setSpacing(4)
+        layout.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
+        layout.setSpacing(Spacing.XS)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
@@ -277,18 +277,18 @@ class OverviewUI(QFrame):
         icon_widget = None
         if icon is not None:
             icon_box = QFrame(card)
-            icon_box.setFixedSize(28, 28)
+            icon_box.setFixedSize(34, 34)
             ib_layout = QHBoxLayout(icon_box)
             ib_layout.setContentsMargins(0, 0, 0, 0)
             ib_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
             icon_widget = IconWidget(icon, icon_box)
-            icon_widget.setFixedSize(15, 15)
+            icon_widget.setFixedSize(17, 17)
             ib_layout.addWidget(icon_widget)
             top.addWidget(icon_box, 0)
 
         value_label = QLabel("—", card)
         value_label.setProperty("role", "statValue")
-        value_label.setFont(QFont("Microsoft YaHei UI", FontSize.DISPLAY, FontWeight.BOLD))
+        value_label.setFont(QFont("Microsoft YaHei UI", FontSize.DISPLAY, FontWeight.SEMIBOLD))
 
         hint_label = QLabel("暂无数据", card)
         hint_label.setProperty("role", "statHint")
